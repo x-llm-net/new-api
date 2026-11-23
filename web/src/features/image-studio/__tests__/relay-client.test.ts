@@ -28,6 +28,7 @@ import {
 } from '../lib/relay-client'
 
 // Use Node's Fetch-compatible binary primitives at the network boundary.
+const BrowserBlob = Blob
 vi.stubGlobal('Blob', NativeBlob)
 vi.stubGlobal('File', NativeFile)
 vi.stubGlobal(
@@ -184,16 +185,42 @@ describe('image studio chat image protocol', () => {
     assert.equal(relay.mock.calls.length, 1)
   })
 
-  test('blocks reference image uploads for a text-only image protocol', async () => {
-    const relay = vi.fn<typeof fetch>()
+  test('sends original, guide and reference in order with their MIME types', async () => {
+    const relay = vi.fn<typeof fetch>(async (path, init) => {
+      assert.equal(path, '/v1/chat/completions')
+      const body = JSON.parse(String(init?.body))
+      assert.equal(body.model, input.model)
+      assert.deepEqual(body.messages, [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Edit the marked area' },
+            ...[
+              'image/jpeg;base64,YQ==',
+              'image/png;base64,Yg==',
+              'image/webp;base64,Yw==',
+            ].map((encoded) => ({
+              type: 'image_url',
+              image_url: { url: `data:${encoded}` },
+            })),
+          ],
+        },
+      ])
+      return Response.json({
+        choices: [{ message: { content: 'data:image/png;base64,ZA==' } }],
+      })
+    })
     globalThis.fetch = relay
-    await assert.rejects(
-      requestImage({
-        ...input,
-        images: [new Blob(['reference'], { type: 'image/png' })],
-      }),
-      /Choose an Images API model/
-    )
-    assert.equal(relay.mock.calls.length, 0)
+    const result = await requestImage({
+      ...input,
+      prompt: 'Edit the marked area',
+      images: [
+        new BrowserBlob(['a'], { type: 'image/jpeg' }),
+        new BrowserBlob(['b'], { type: 'image/png' }),
+        new BrowserBlob(['c'], { type: 'image/webp' }),
+      ],
+    })
+    assert.equal(await result.text(), 'd')
+    assert.equal(relay.mock.calls.length, 1)
   })
 })

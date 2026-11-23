@@ -19,7 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import { t } from 'i18next'
 import { z } from 'zod'
 
-import type { ChatMessage, ImageProtocol, StudioModel } from '../types'
+import type {
+  ChatMessage,
+  ChatPart,
+  ImageProtocol,
+  StudioModel,
+} from '../types'
+import { blobDataUrl } from './images'
 
 const modelResponse = z.object({
   data: z.array(
@@ -141,17 +147,23 @@ export async function requestImage(input: {
   signal: AbortSignal
 }): Promise<Blob> {
   if (input.protocol === 'chat') {
-    if (input.images?.length) {
-      throw new Error(
-        t('Choose an Images API model to edit or use a reference image')
-      )
-    }
-    let content = input.prompt
+    let prompt = input.prompt
     if (input.size === '1536x1024') {
-      content += '\nUse a 3:2 landscape composition.'
+      prompt += '\nUse a 3:2 landscape composition.'
     }
     if (input.size === '1024x1536') {
-      content += '\nUse a 2:3 portrait composition.'
+      prompt += '\nUse a 2:3 portrait composition.'
+    }
+    let content: string | ChatPart[] = prompt
+    if (input.images?.length) {
+      content = [{ type: 'text', text: prompt }]
+      for (const image of input.images) {
+        input.signal.throwIfAborted()
+        content.push({
+          type: 'image_url',
+          image_url: { url: await blobDataUrl(image) },
+        })
+      }
     }
     const { data, requestId } = await relayRequest(
       '/v1/chat/completions',

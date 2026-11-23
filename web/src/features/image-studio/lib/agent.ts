@@ -155,6 +155,11 @@ export async function runImageTurn(input: ImageTurn): Promise<void> {
     })
   }
   messages.push({ role: 'user', content: context })
+  const turnTools =
+    input.imageProtocol === 'chat' &&
+    (latest.imageIds.length || latest.marks.length)
+      ? tools.filter((tool) => tool.function.name === 'edit_image')
+      : tools
   let completedImages = 0
   for (let round = 0; round < 6; round += 1) {
     input.signal.throwIfAborted()
@@ -163,7 +168,7 @@ export async function runImageTurn(input: ImageTurn): Promise<void> {
       input.chatKey,
       input.chatModel,
       messages,
-      tools,
+      turnTools,
       input.signal
     )
     input.signal.throwIfAborted()
@@ -183,22 +188,14 @@ export async function runImageTurn(input: ImageTurn): Promise<void> {
       tool_calls: calls,
     })
     for (const call of calls) {
-      if (!['generate_image', 'edit_image'].includes(call.function.name)) {
+      if (
+        !turnTools.some((tool) => tool.function.name === call.function.name)
+      ) {
         throw new Error(t('The model requested an unsupported tool'))
       }
       if (completedImages >= 4) {
         throw new Error(
           t('Four images completed. Send another message to continue.')
-        )
-      }
-      if (
-        input.imageProtocol === 'chat' &&
-        (call.function.name === 'edit_image' ||
-          latest.imageIds.length ||
-          latest.marks.length)
-      ) {
-        throw new Error(
-          t('Choose an Images API model to edit or use a reference image')
         )
       }
       const args = imageArguments.parse(JSON.parse(call.function.arguments))

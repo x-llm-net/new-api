@@ -674,6 +674,7 @@ export async function runImageStudioBrowserFlow(
     await dialog.getByRole('button', { name: 'Done', exact: true }).click()
 
     let customImageCalls = 0
+    const editedSourceIds = []
     await context.route('**/v1/chat/completions', async (route) => {
       const request = route.request()
       const payload = request.postDataJSON()
@@ -683,9 +684,23 @@ export async function runImageStudioBrowserFlow(
           request.headers().authorization,
           'Bearer sk-separate-image-key'
         )
-        assert.deepEqual(payload.messages, [
-          { role: 'user', content: 'A studio still life' },
-        ])
+        if (customImageCalls === 1) {
+          assert.deepEqual(payload.messages, [
+            { role: 'user', content: 'A studio still life' },
+          ])
+        } else {
+          const parts = payload.messages[0].content
+          assert.equal(parts[1].image_url.url, `data:image/png;base64,${png}`)
+          assert.match(parts[0].text, /Preserve the original 640x480/)
+          if (customImageCalls === 3) {
+            assert.equal(parts.length, 3)
+            assert.match(parts[0].text, /Mark \[1\]/)
+            assert.match(parts[2].image_url.url, /^data:image\/png;base64,/)
+            assert.notEqual(parts[2].image_url.url, parts[1].image_url.url)
+          } else {
+            assert.equal(parts.length, 2)
+          }
+        }
         assert.equal(payload.stream, false)
         return route.fulfill({
           json: {
@@ -701,8 +716,19 @@ export async function runImageStudioBrowserFlow(
       }
       if (payload.messages.at(-1).role === 'tool') {
         return route.fulfill({
-          json: { choices: [{ message: { content: 'Chat image ready.' } }] },
+          json: {
+            choices: [
+              { message: { content: `Chat image ready ${customImageCalls}.` } },
+            ],
+          },
         })
+      }
+      const sourceId = payload.messages
+        .at(-1)
+        .content[0].text.match(/Current image: ([\w-]+)/)?.[1]
+      if (customImageCalls > 0) {
+        assert.ok(sourceId && sourceId !== 'none')
+        editedSourceIds.push(sourceId)
       }
       return route.fulfill({
         json: {
@@ -714,9 +740,12 @@ export async function runImageStudioBrowserFlow(
                     id: 'generate-chat-image',
                     type: 'function',
                     function: {
-                      name: 'generate_image',
+                      name: customImageCalls ? 'edit_image' : 'generate_image',
                       arguments: JSON.stringify({
                         prompt: 'A studio still life',
+                        ...(customImageCalls
+                          ? { source_image_id: sourceId }
+                          : {}),
                       }),
                     },
                   },
@@ -729,9 +758,25 @@ export async function runImageStudioBrowserFlow(
     })
     await editor.fill('Generate a studio still life')
     await page.getByRole('button', { name: 'Send', exact: true }).click()
-    await page.getByText('Chat image ready.', { exact: true }).waitFor()
+    await page.getByText('Chat image ready 1.', { exact: true }).waitFor()
     await preview.locator('img').first().waitFor()
     assert.equal(customImageCalls, 1)
+    await editor.fill('Refine the lighting')
+    await page.getByRole('button', { name: 'Send', exact: true }).click()
+    await page.getByText('Chat image ready 2.', { exact: true }).waitFor()
+    await editor.fill('Recolor the marked area')
+    const editedBox = await image.boundingBox()
+    assert.ok(editedBox)
+    await page.mouse.click(
+      editedBox.x + editedBox.width / 2,
+      editedBox.y + editedBox.height / 2
+    )
+    await page
+      .getByRole('button', { name: 'Remove mark 1', exact: true })
+      .waitFor()
+    await page.getByRole('button', { name: 'Send', exact: true }).click()
+    await page.getByText('Chat image ready 3.', { exact: true }).waitFor()
+    assert.equal(new Set(editedSourceIds).size, 2)
 
     const anonymous = await browser.newContext()
     try {
@@ -780,6 +825,7 @@ export async function runImageStudioBrowserFlow(
         'original edit dimensions and visible aspect mismatch',
         'mobile layout',
         'configured Chat Completions image model after reload',
+        'consecutive Chat Completions edits using the current image and a numbered guide',
       ],
       screenshots: outputDirectory,
     }
