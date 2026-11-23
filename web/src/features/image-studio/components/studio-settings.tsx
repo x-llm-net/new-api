@@ -26,7 +26,6 @@ import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import type { ApiKey } from '@/features/keys/types'
 
-import { isImageModel } from '../hooks/use-studio-settings'
 import type { StudioModel, StudioSettings } from '../types'
 
 interface SettingsProps {
@@ -131,11 +130,10 @@ export function StudioSettingsPanel(props: SettingsProps) {
             <ModelSelector
               className='h-10 w-full justify-between rounded-lg px-3 sm:w-full sm:justify-between [&>span]:block [&>span]:text-sm [&>svg:first-child]:hidden [&>svg:last-child]:block'
               selectedModel={props.settings.imageModel}
-              models={[...props.imageModels]
-                .sort(
-                  (a, b) => Number(isImageModel(b)) - Number(isImageModel(a))
-                )
-                .map((model) => ({ label: model.id, value: model.id }))}
+              models={props.imageModels.map((model) => ({
+                label: model.id,
+                value: model.id,
+              }))}
               onModelChange={(imageModel) => props.onChange({ imageModel })}
               disabled={props.loading || props.busy}
             />

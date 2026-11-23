@@ -30,6 +30,7 @@ import {
 } from '../lib/storage'
 import type {
   ImageMark,
+  ImageProtocol,
   StudioConversation,
   StudioImage,
   StudioMessage,
@@ -154,7 +155,8 @@ export function useStudioConversation(scope: string) {
     text: string,
     marks: ImageMark[],
     attachedIds: string[],
-    settings: StudioSettings
+    settings: StudioSettings,
+    imageProtocol: ImageProtocol
   ): boolean => {
     if (
       operation.current ||
@@ -230,6 +232,7 @@ export function useStudioConversation(scope: string) {
           imageKey,
           chatModel: settings.chatModel,
           imageModel: settings.imageModel,
+          imageProtocol,
           messages,
           images: current.images,
           currentImageId: current.conversation.selectedImageId,

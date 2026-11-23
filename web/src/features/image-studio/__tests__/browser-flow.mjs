@@ -34,6 +34,7 @@ export async function runImageStudioBrowserFlow(
   let chatCalls = 0,
     refreshCalls = 0
   let separateImageKey = false
+  let customImageProtocol = false
   page.on('pageerror', (error) => errors.push(error.message))
   await mkdir(outputDirectory, { recursive: true })
   try {
@@ -101,7 +102,9 @@ export async function runImageStudioBrowserFlow(
         }
       } else if (path === '/api/setup') data = { status: true }
       else if (path === '/api/user/self') data = user
-      else if (path === '/api/token/') {
+      else if (path === '/api/user/image_studio_protocols') {
+        data = customImageProtocol ? { 'custom-studio-image': 'chat' } : {}
+      } else if (path === '/api/token/') {
         data = {
           items: [
             {
@@ -149,7 +152,15 @@ export async function runImageStudioBrowserFlow(
           request.headers().authorization === 'Bearer sk-separate-image-key'
         ) {
           return await route.fulfill({
-            json: { data: [{ id: 'gpt-image-special' }] },
+            json: {
+              data: [
+                {
+                  id: customImageProtocol
+                    ? 'custom-studio-image'
+                    : 'gpt-image-special',
+                },
+              ],
+            },
           })
         }
         assert.equal(
@@ -645,6 +656,83 @@ export async function runImageStudioBrowserFlow(
       .click()
     await page.getByRole('button', { name: /Draw a quiet garden/ }).waitFor()
 
+    // A saved protocol mapping takes effect on reload with the selected image key.
+    customImageProtocol = true
+    await page.setViewportSize({ width: 1440, height: 1000 })
+    await page.reload()
+    await editor.waitFor()
+    await page
+      .getByRole('button', { name: 'Creation settings', exact: true })
+      .click()
+    await dialog.getByLabel('Image API key', { exact: true }).selectOption('')
+    await dialog.getByLabel('Image API key', { exact: true }).selectOption('18')
+    await dialog
+      .getByRole('group', { name: 'Image model', exact: true })
+      .getByRole('combobox')
+      .getByText('custom-studio-image', { exact: true })
+      .waitFor()
+    await dialog.getByRole('button', { name: 'Done', exact: true }).click()
+
+    let customImageCalls = 0
+    await context.route('**/v1/chat/completions', async (route) => {
+      const request = route.request()
+      const payload = request.postDataJSON()
+      if (payload.model === 'custom-studio-image') {
+        customImageCalls += 1
+        assert.equal(
+          request.headers().authorization,
+          'Bearer sk-separate-image-key'
+        )
+        assert.deepEqual(payload.messages, [
+          { role: 'user', content: 'A studio still life' },
+        ])
+        assert.equal(payload.stream, false)
+        return route.fulfill({
+          json: {
+            choices: [
+              {
+                message: {
+                  content: '![image](data:image/png;base64,' + png + ')',
+                },
+              },
+            ],
+          },
+        })
+      }
+      if (payload.messages.at(-1).role === 'tool') {
+        return route.fulfill({
+          json: { choices: [{ message: { content: 'Chat image ready.' } }] },
+        })
+      }
+      return route.fulfill({
+        json: {
+          choices: [
+            {
+              message: {
+                tool_calls: [
+                  {
+                    id: 'generate-chat-image',
+                    type: 'function',
+                    function: {
+                      name: 'generate_image',
+                      arguments: JSON.stringify({
+                        prompt: 'A studio still life',
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      })
+    })
+    await editor.fill('Generate a studio still life')
+    await page.getByRole('button', { name: 'Send', exact: true }).click()
+    await page.getByText('Chat image ready.', { exact: true }).waitFor()
+    await preview.locator('img').first().waitFor()
+    assert.equal(customImageCalls, 1)
+
     const anonymous = await browser.newContext()
     try {
       await anonymous.route('**/api/**', (route) => {
@@ -691,6 +779,7 @@ export async function runImageStudioBrowserFlow(
         'local Blob history and versions',
         'original edit dimensions and visible aspect mismatch',
         'mobile layout',
+        'configured Chat Completions image model after reload',
       ],
       screenshots: outputDirectory,
     }

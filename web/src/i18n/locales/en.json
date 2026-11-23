@@ -1,4 +1,8 @@
 {
+  "Choose an Images API model to edit or use a reference image": "Choose an Images API model to edit or use a reference image",
+  "Enter one model=chat or model=images per line. Models without an entry use the Images API. Changes apply after users refresh Image Studio.": "Enter one model=chat or model=images per line. Models without an entry use the Images API. Changes apply after users refresh Image Studio.",
+  "Image Studio model protocols": "Image Studio model protocols",
+  "The model returned no image (request ID {{requestId}})": "The model returned no image (request ID {{requestId}})",
   "translation": {
     "360": "360",
     "1000": "1000",

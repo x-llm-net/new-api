@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { t } from 'i18next'
 import { z } from 'zod'
 
-import type { ChatMessage, StudioModel } from '../types'
+import type { ChatMessage, ImageProtocol, StudioModel } from '../types'
 
 const modelResponse = z.object({
   data: z.array(
@@ -70,7 +70,7 @@ export async function relayRequest(
   key: string,
   body?: object | FormData,
   signal?: AbortSignal
-): Promise<unknown> {
+): Promise<{ data: unknown; requestId: string | null }> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${key.startsWith('sk-') ? key : `sk-${key}`}`,
   }
@@ -104,16 +104,15 @@ export async function relayRequest(
         : `${t('Image studio request failed')} (${response.status})`
     )
   }
-  return data
+  return { data, requestId: response.headers.get('X-Oneapi-Request-Id') }
 }
 
 export async function fetchStudioModels(
   key: string,
   signal?: AbortSignal
 ): Promise<StudioModel[]> {
-  return modelResponse.parse(
-    await relayRequest('/v1/models', key, undefined, signal)
-  ).data
+  const { data } = await relayRequest('/v1/models', key, undefined, signal)
+  return modelResponse.parse(data).data
 }
 
 export async function chatCompletion(
@@ -123,31 +122,64 @@ export async function chatCompletion(
   tools: object[],
   signal: AbortSignal
 ) {
-  const data = chatResponse.parse(
-    await relayRequest(
-      '/v1/chat/completions',
-      key,
-      {
-        model,
-        messages,
-        tools,
-        tool_choice: 'auto',
-        stream: false,
-      },
-      signal
-    )
+  const { data } = await relayRequest(
+    '/v1/chat/completions',
+    key,
+    { model, messages, tools, tool_choice: 'auto', stream: false },
+    signal
   )
-  return data.choices[0].message
+  return chatResponse.parse(data).choices[0].message
 }
 
 export async function requestImage(input: {
   key: string
   model: string
+  protocol?: ImageProtocol
   prompt: string
   size: string
   images?: Blob[]
   signal: AbortSignal
 }): Promise<Blob> {
+  if (input.protocol === 'chat') {
+    if (input.images?.length) {
+      throw new Error(
+        t('Choose an Images API model to edit or use a reference image')
+      )
+    }
+    let content = input.prompt
+    if (input.size === '1536x1024') {
+      content += '\nUse a 3:2 landscape composition.'
+    }
+    if (input.size === '1024x1536') {
+      content += '\nUse a 2:3 portrait composition.'
+    }
+    const { data, requestId } = await relayRequest(
+      '/v1/chat/completions',
+      input.key,
+      {
+        model: input.model,
+        messages: [{ role: 'user', content }],
+        stream: false,
+      },
+      input.signal
+    )
+    const parsed = chatResponse.safeParse(data)
+    const message = parsed.success ? parsed.data.choices[0].message.content : ''
+    const image = message?.match(
+      /data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\r\n]+)/i
+    )
+    if (!image) {
+      throw new Error(
+        requestId
+          ? t('The model returned no image (request ID {{requestId}})', {
+              requestId,
+            })
+          : t('The model returned no image')
+      )
+    }
+    return decodeImage(image[2].replaceAll(/\s/g, ''), image[1].toLowerCase())
+  }
+
   let body: object | FormData
   if (input.images?.length) {
     const form = new FormData()
@@ -172,25 +204,14 @@ export async function requestImage(input: {
   } else {
     body = { model: input.model, prompt: input.prompt, n: 1, size: input.size }
   }
-  const data = imageResponse.parse(
-    await relayRequest(
-      input.images?.length ? '/v1/images/edits' : '/v1/images/generations',
-      input.key,
-      body,
-      input.signal
-    )
+  const { data } = await relayRequest(
+    input.images?.length ? '/v1/images/edits' : '/v1/images/generations',
+    input.key,
+    body,
+    input.signal
   )
-  const image = data.data[0]
-  if (image.b64_json) {
-    const raw = atob(image.b64_json)
-    if (raw.length > 30 * 1024 * 1024) {
-      throw new Error(t('Image exceeds the 30 MB limit'))
-    }
-    return new Blob(
-      [Uint8Array.from(raw, (character) => character.charCodeAt(0))],
-      { type: 'image/png' }
-    )
-  }
+  const image = imageResponse.parse(data).data[0]
+  if (image.b64_json) return decodeImage(image.b64_json, 'image/png')
   if (!image.url) throw new Error(t('The model returned no image'))
   const url = new URL(image.url)
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
@@ -208,4 +229,15 @@ export async function requestImage(input: {
     throw new Error(t('Invalid image or image exceeds the 30 MB limit'))
   }
   return blob
+}
+
+function decodeImage(base64: string, type: string): Blob {
+  const raw = atob(base64)
+  if (raw.length > 30 * 1024 * 1024) {
+    throw new Error(t('Image exceeds the 30 MB limit'))
+  }
+  return new Blob(
+    [Uint8Array.from(raw, (character) => character.charCodeAt(0))],
+    { type }
+  )
 }

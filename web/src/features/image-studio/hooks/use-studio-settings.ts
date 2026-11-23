@@ -19,15 +19,24 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 
-import { getStudioCatalog, getStudioTokens } from '../api'
+import {
+  getImageStudioProtocols,
+  getStudioCatalog,
+  getStudioTokens,
+} from '../api'
 import { loadStudioSettings, saveStudioSettings } from '../lib/storage'
-import type { StudioModel, StudioSettings } from '../types'
+import type { ImageProtocol, StudioModel, StudioSettings } from '../types'
 
-export function isImageModel(model: StudioModel): boolean {
+function isImageModel(
+  model: StudioModel,
+  protocols: Record<string, ImageProtocol>
+): boolean {
   return (
+    Object.hasOwn(protocols, model.id) ||
     model.supported_endpoint_types?.some((endpoint) =>
       /image/i.test(endpoint)
-    ) === true || /image|dall-e|flux|seedream|imagen/i.test(model.id)
+    ) === true ||
+    /image|dall-e|flux|seedream|imagen/i.test(model.id)
   )
 }
 
@@ -39,6 +48,12 @@ export function useStudioSettings(scope: string) {
     queryFn: getStudioTokens,
     retry: false,
   })
+  const protocolsQuery = useQuery({
+    queryKey: ['image-studio-protocols', scope],
+    queryFn: ({ signal }) => getImageStudioProtocols(signal),
+    retry: false,
+  })
+  const protocols = protocolsQuery.data
   const tokens = tokensQuery.data
   const chatToken = tokens?.find((token) => token.id === settings.chatTokenId)
   const imageToken = tokens?.find(
@@ -63,23 +78,23 @@ export function useStudioSettings(scope: string) {
     }
   }, [tokens, settings.chatTokenId])
   useEffect(() => {
-    if (!settings.chatModel && chatCatalog.data?.length) {
+    if (!settings.chatModel && protocols && chatCatalog.data?.length) {
       const model =
-        chatCatalog.data.find((item) => !isImageModel(item)) ??
+        chatCatalog.data.find((item) => !isImageModel(item, protocols)) ??
         chatCatalog.data[0]
       setSettings((current) => ({ ...current, chatModel: model.id }))
     }
-  }, [chatCatalog.data, settings.chatModel])
+  }, [chatCatalog.data, protocols, settings.chatModel])
   useEffect(() => {
-    if (!settings.imageModel && imageCatalog.data?.length) {
+    if (!settings.imageModel && protocols && imageCatalog.data?.length) {
       const model =
         imageCatalog.data.find((item) => item.id === 'gpt-image-2.5') ??
-        imageCatalog.data.find(isImageModel)
+        imageCatalog.data.find((item) => isImageModel(item, protocols))
       if (model) {
         setSettings((current) => ({ ...current, imageModel: model.id }))
       }
     }
-  }, [imageCatalog.data, settings.imageModel])
+  }, [imageCatalog.data, protocols, settings.imageModel])
   useEffect(() => {
     try {
       saveStudioSettings(scope, settings)
@@ -92,27 +107,47 @@ export function useStudioSettings(scope: string) {
   const update = (next: Partial<StudioSettings>) =>
     setSettings((current) => ({ ...current, ...next }))
   const ready = Boolean(
+    protocols &&
+    !protocolsQuery.isError &&
     chatToken &&
     imageToken &&
     chatCatalog.data?.some((model) => model.id === settings.chatModel) &&
     imageCatalog.data?.some((model) => model.id === settings.imageModel)
   )
+  const imageModels = imageCatalog.data ?? []
+  const imageProtocol =
+    protocols && Object.hasOwn(protocols, settings.imageModel)
+      ? protocols[settings.imageModel]
+      : 'images'
   return {
     settings,
+    imageProtocol,
     update,
     tokens: tokens ?? [],
     chatToken,
     imageToken,
     chatModels: chatCatalog.data ?? [],
-    imageModels: imageCatalog.data ?? [],
+    imageModels: protocols
+      ? [...imageModels].sort(
+          (a, b) =>
+            Number(isImageModel(b, protocols)) -
+            Number(isImageModel(a, protocols))
+        )
+      : imageModels,
     loading:
+      protocolsQuery.isFetching ||
       tokensQuery.isFetching ||
       chatCatalog.isFetching ||
       imageCatalog.isFetching,
-    error: tokensQuery.error ?? chatCatalog.error ?? imageCatalog.error,
+    error:
+      protocolsQuery.error ??
+      tokensQuery.error ??
+      chatCatalog.error ??
+      imageCatalog.error,
     storageError,
     ready,
     refresh: () => {
+      void protocolsQuery.refetch()
       void tokensQuery.refetch()
       if (chatToken) void chatCatalog.refetch()
       if (imageToken && imageToken.id !== chatToken?.id) {

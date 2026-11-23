@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+export type ImageProtocol = 'chat' | 'images'
+
 export interface StudioModel {
   id: string
   supported_endpoint_types?: string[]

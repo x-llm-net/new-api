@@ -41,6 +41,7 @@ const MODELS_SECTIONS = [
     build: (settings: ModelSettings) => (
       <GlobalSettingsCard
         defaultValues={{
+          ImageStudioProtocols: settings.ImageStudioProtocols,
           global: {
             pass_through_request_enabled:
               settings['global.pass_through_request_enabled'],

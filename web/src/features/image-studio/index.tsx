@@ -154,7 +154,8 @@ function StudioWorkspace(props: { scope: string }) {
           text,
           marks.filter((mark) => ids.includes(mark.id)),
           attachments,
-          configuration.settings
+          configuration.settings,
+          configuration.imageProtocol
         )
         if (sent) {
           setReference(null)

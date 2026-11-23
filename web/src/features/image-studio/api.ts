@@ -17,11 +17,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { t } from 'i18next'
+import { z } from 'zod'
 
 import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
 import type { ApiKey } from '@/features/keys/types'
+import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { fetchStudioModels } from './lib/relay-client'
+
+export async function getImageStudioProtocols(signal: AbortSignal) {
+  const { data } = await api.get('/api/user/image_studio_protocols', { signal })
+  return z
+    .record(z.string(), z.enum(['images', 'chat']))
+    .parse(requireServerSuccess(data).data)
+}
 
 export async function getStudioTokens(): Promise<ApiKey[]> {
   const tokens: ApiKey[] = []

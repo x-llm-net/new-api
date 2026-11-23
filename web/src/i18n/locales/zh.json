@@ -1,4 +1,8 @@
 {
+  "Choose an Images API model to edit or use a reference image": "请切换到支持 Images API 的模型，再编辑或使用参考图",
+  "Enter one model=chat or model=images per line. Models without an entry use the Images API. Changes apply after users refresh Image Studio.": "每行填写一个「模型名=chat」或「模型名=images」。未配置的模型使用 Images API。保存后，用户刷新生图工作室即可生效。",
+  "Image Studio model protocols": "生图模型协议",
+  "The model returned no image (request ID {{requestId}})": "模型未返回图片（请求 ID {{requestId}}）",
   "translation": {
     "360": "360",
     "1000": "1000",

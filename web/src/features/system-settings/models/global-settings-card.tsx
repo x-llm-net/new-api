@@ -39,6 +39,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
 
 import {
   SettingsForm,
@@ -88,6 +89,7 @@ const jsonString = z.string().refine((value) => {
 }, 'Invalid JSON format')
 
 const schema = z.object({
+  ImageStudioProtocols: z.string(),
   global: z.object({
     pass_through_request_enabled: z.boolean(),
     thinking_model_blacklist: jsonString,
@@ -103,6 +105,7 @@ type GlobalModelSettingsFormValues = z.output<typeof schema>
 type GlobalModelSettingsFormInput = z.input<typeof schema>
 
 type FlatGlobalModelSettings = {
+  ImageStudioProtocols: string
   'global.pass_through_request_enabled': boolean
   'global.thinking_model_blacklist': string
   'global.chat_completions_to_responses_policy': string
@@ -113,6 +116,7 @@ type FlatGlobalModelSettings = {
 const flattenGlobalValues = (
   values: GlobalModelSettingsFormValues
 ): FlatGlobalModelSettings => ({
+  ImageStudioProtocols: values.ImageStudioProtocols.trim(),
   'global.pass_through_request_enabled':
     values.global.pass_through_request_enabled,
   'global.thinking_model_blacklist': normalizeJsonText(
@@ -171,10 +175,14 @@ export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
     }
 
     for (const [key, value] of updates) {
-      await updateOption.mutateAsync({
-        key,
-        value,
-      })
+      try {
+        await updateOption.mutateAsync({ key, value })
+      } catch (error) {
+        if (key === 'ImageStudioProtocols' && error instanceof Error) {
+          form.setError('ImageStudioProtocols', { message: error.message })
+        }
+        return
+      }
     }
   }
 
@@ -186,6 +194,32 @@ export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
             onSave={form.handleSubmit(onSubmit)}
             isSaving={updateOption.isPending}
           />
+          <FormField
+            control={form.control}
+            name='ImageStudioProtocols'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Image Studio model protocols')}</FormLabel>
+                <FormControl>
+                  <Textarea
+                    {...field}
+                    rows={5}
+                    maxLength={16384}
+                    placeholder='nano-banana=chat'
+                    className='font-mono'
+                    spellCheck={false}
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'Enter one model=chat or model=images per line. Models without an entry use the Images API. Changes apply after users refresh Image Studio.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <Separator />
           <FormField
             control={form.control}
             name='global.pass_through_request_enabled'

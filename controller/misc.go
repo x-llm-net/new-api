@@ -175,6 +175,21 @@ func GetStatus(c *gin.Context) {
 	return
 }
 
+func GetImageStudioProtocols(c *gin.Context) {
+	common.OptionMapRWMutex.RLock()
+	config, exists := common.OptionMap[system_setting.ImageStudioProtocolsOption]
+	common.OptionMapRWMutex.RUnlock()
+	if !exists {
+		config = system_setting.DefaultImageStudioProtocols
+	}
+	protocols, err := system_setting.ParseImageStudioProtocols(config)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, protocols)
+}
+
 func GetNotice(c *gin.Context) {
 	common.OptionMapRWMutex.RLock()
 	notice := common.OptionMap["Notice"]

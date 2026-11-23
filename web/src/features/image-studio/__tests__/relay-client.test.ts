@@ -127,3 +127,73 @@ describe('image studio relay authentication', () => {
     )
   })
 })
+
+describe('image studio chat image protocol', () => {
+  const input = {
+    key: 'separate-image-key',
+    model: 'nano-banana-2',
+    protocol: 'chat' as const,
+    prompt: 'Generate an image of a pear',
+    size: '1024x1024',
+    signal: new AbortController().signal,
+  }
+
+  test('uses the image key to fetch a Banana image from the chat response', async () => {
+    const relay = vi.fn<typeof fetch>(async (path, init) => {
+      assert.equal(path, '/v1/chat/completions')
+      assert.equal(
+        new Headers(init?.headers).get('Authorization'),
+        'Bearer sk-separate-image-key'
+      )
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        model: 'nano-banana-2',
+        messages: [{ role: 'user', content: 'Generate an image of a pear' }],
+        stream: false,
+      })
+      return Response.json({
+        choices: [
+          {
+            message: {
+              content: '![image](data:image/jpeg;base64,/9j/4AAQSkZJRg==)',
+            },
+          },
+        ],
+      })
+    })
+    globalThis.fetch = relay
+    const result = await requestImage(input)
+    assert.equal(result.type, 'image/jpeg')
+    assert.equal(
+      Buffer.from(await result.arrayBuffer()).toString('hex'),
+      'ffd8ffe000104a464946'
+    )
+    assert.equal(relay.mock.calls.length, 1)
+  })
+
+  test('surfaces a successful HTTP response without an image and its request ID', async () => {
+    const relay = vi.fn<typeof fetch>(async () =>
+      Response.json(
+        {
+          choices: [{ message: { content: 'I cannot generate this image.' } }],
+        },
+        { headers: { 'X-Oneapi-Request-Id': 'missing-image-id' } }
+      )
+    )
+    globalThis.fetch = relay
+    await assert.rejects(requestImage(input), /missing-image-id/)
+    assert.equal(relay.mock.calls.length, 1)
+  })
+
+  test('blocks reference image uploads for a text-only image protocol', async () => {
+    const relay = vi.fn<typeof fetch>()
+    globalThis.fetch = relay
+    await assert.rejects(
+      requestImage({
+        ...input,
+        images: [new Blob(['reference'], { type: 'image/png' })],
+      }),
+      /Choose an Images API model/
+    )
+    assert.equal(relay.mock.calls.length, 0)
+  })
+})

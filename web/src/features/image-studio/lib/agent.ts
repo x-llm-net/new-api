@@ -23,6 +23,7 @@ import type {
   ChatMessage,
   ChatPart,
   ImageMark,
+  ImageProtocol,
   StudioImage,
   StudioMessage,
   StudioStage,
@@ -86,6 +87,7 @@ export interface ImageTurn {
   imageKey: string
   chatModel: string
   imageModel: string
+  imageProtocol?: ImageProtocol
   messages: StudioMessage[]
   images: StudioImage[]
   currentImageId?: string
@@ -189,6 +191,16 @@ export async function runImageTurn(input: ImageTurn): Promise<void> {
           t('Four images completed. Send another message to continue.')
         )
       }
+      if (
+        input.imageProtocol === 'chat' &&
+        (call.function.name === 'edit_image' ||
+          latest.imageIds.length ||
+          latest.marks.length)
+      ) {
+        throw new Error(
+          t('Choose an Images API model to edit or use a reference image')
+        )
+      }
       const args = imageArguments.parse(JSON.parse(call.function.arguments))
       const sources: Blob[] = []
       let source: StudioImage | undefined
@@ -228,6 +240,7 @@ export async function runImageTurn(input: ImageTurn): Promise<void> {
       const blob = await requestImage({
         key: input.imageKey,
         model: input.imageModel,
+        protocol: input.imageProtocol,
         prompt,
         size,
         images: sources.length ? sources : undefined,
