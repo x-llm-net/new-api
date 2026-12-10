@@ -271,6 +271,10 @@ func FinalizeErrorCapture(c *gin.Context, finalErr *types.NewAPIError) {
 	if !ok || state == nil {
 		return
 	}
+	// Local keyword blocks retain only bounded metadata, never request bodies.
+	if finalErr != nil && finalErr.GetErrorCode() == ContentFilterBlocked {
+		return
+	}
 	if finalErr == nil && len(state.metadata.Attempts) == 0 {
 		return
 	}

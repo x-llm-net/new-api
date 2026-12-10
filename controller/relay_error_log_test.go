@@ -25,6 +25,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
@@ -34,6 +35,49 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestRelayContentFilterRejectsBeforeBillingAndUpstream(t *testing.T) {
+	previous := setting.CurrentContentFilter()
+	t.Cleanup(func() {
+		if previous != nil {
+			raw, err := common.Marshal(previous.Config)
+			require.NoError(t, err)
+			require.NoError(t, setting.ApplyContentFilter(string(raw)))
+		} else {
+			require.NoError(t, setting.ApplyContentFilter(`{"enabled":false,"mode":"block"}`))
+		}
+	})
+	require.NoError(t, setting.ApplyContentFilter(`{"enabled":true,"mode":"block","channel_ids":[87],"model_families":["gpt","claude"],"rules":[{"id":"fixture","text":"blocked-phrase","enabled":true,"mode":"substring"}]}`))
+	for _, tc := range []struct {
+		name, path, model, body string
+		format                  types.RelayFormat
+	}{
+		{"chat", "/v1/chat/completions", "gpt-test", `{"model":"gpt-test","messages":[{"role":"user","content":"blocked-phrase"}]}`, types.RelayFormatOpenAI},
+		{"responses", "/v1/responses", "gpt-test", `{"model":"gpt-test","input":"blocked-phrase"}`, types.RelayFormatOpenAIResponses},
+		{"claude", "/v1/messages", "claude-test", `{"model":"claude-test","max_tokens":32,"messages":[{"role":"user","content":"blocked-phrase"}]}`, types.RelayFormatClaude},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			ctx.Set("channel_id", 87)
+			ctx.Set(common.RequestIdKey, "content-filter-integration")
+			common.SetContextKey(ctx, constant.ContextKeyOriginalModel, tc.model)
+			// No quota, billing database, or upstream credentials are initialized.
+			// A successful 403 therefore proves the relay stops before those paths.
+			Relay(ctx, tc.format)
+			require.Equal(t, http.StatusForbidden, recorder.Code, recorder.Body.String())
+			if tc.format != types.RelayFormatClaude {
+				assert.Contains(t, recorder.Body.String(), "content_filter_blocked")
+			}
+			assert.Contains(t, recorder.Body.String(), "内容审计命中风险规则")
+			assert.Contains(t, recorder.Body.String(), "content-filter-integration")
+			assert.NotContains(t, recorder.Body.String(), "blocked-phrase")
+			assert.Empty(t, ctx.GetStringSlice("use_channel"))
+		})
+	}
+}
 
 func TestGeminiStreamMissingCompletionReachesClient(t *testing.T) {
 	gin.SetMode(gin.TestMode)

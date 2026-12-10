@@ -5,11 +5,47 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestContentFilterOptionPersistsReloadsAndRejectsInvalidUpdates(t *testing.T) {
+	db := useFrontendOptionMigrationDB(t)
+	common.OptionMapRWMutex.Lock()
+	previousMap := common.OptionMap
+	common.OptionMap = make(map[string]string)
+	common.OptionMapRWMutex.Unlock()
+	previous := setting.CurrentContentFilter()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousMap
+		common.OptionMapRWMutex.Unlock()
+		if previous != nil {
+			raw, err := common.Marshal(previous.Config)
+			require.NoError(t, err)
+			require.NoError(t, setting.ApplyContentFilter(string(raw)))
+		} else {
+			require.NoError(t, setting.ApplyContentFilter(`{"mode":"block","enabled":false}`))
+		}
+	})
+	const valid = `{"enabled":true,"mode":"block","channel_ids":[87],"model_families":["gpt"],"rules":[{"id":"fixture","text":"blocked-phrase","enabled":true,"mode":"substring"}]}`
+	require.NoError(t, UpdateOption(setting.ContentFilterOption, valid))
+	assert.Equal(t, valid, requireOptionValue(t, db, setting.ContentFilterOption))
+	assert.Equal(t, "fixture", setting.CurrentContentFilter().Match("blocked-phrase"))
+
+	require.Error(t, UpdateOption(setting.ContentFilterOption, `{"enabled":true,"mode":"invalid"}`))
+	assert.Equal(t, valid, requireOptionValue(t, db, setting.ContentFilterOption))
+	assert.Equal(t, valid, common.OptionMap[setting.ContentFilterOption])
+	assert.Equal(t, "fixture", setting.CurrentContentFilter().Match("blocked-phrase"))
+
+	require.NoError(t, setting.ApplyContentFilter(`{"enabled":false,"mode":"block"}`))
+	require.NoError(t, updateOptionMap(setting.ContentFilterOption, requireOptionValue(t, db, setting.ContentFilterOption)))
+	assert.True(t, setting.CurrentContentFilter().Applies(87, "gpt-test"))
+	assert.False(t, setting.CurrentContentFilter().Applies(88, "gpt-test"))
+}
 
 func useFrontendOptionMigrationDB(t *testing.T) *gorm.DB {
 	t.Helper()

@@ -21,8 +21,16 @@ import { SSRFSection } from '../request-limits/ssrf-section'
 import { TokenLimitSection } from '../request-limits/token-limit-section'
 import type { SecuritySettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
+import { ContentFilterSection } from './content-filter-section'
 
 const SECURITY_SECTIONS = [
+  {
+    id: 'content-filter',
+    titleKey: 'Content Filtering',
+    build: (settings: SecuritySettings) => (
+      <ContentFilterSection raw={settings.ContentFilter} />
+    ),
+  },
   {
     id: 'rate-limit',
     titleKey: 'Rate Limiting',
