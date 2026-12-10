@@ -137,6 +137,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 	}()
 
+	contentFilter := service.NewContentFilterCheck()
+	if newAPIError = contentFilter.Check(c, request, relayInfo.OriginModelName); newAPIError != nil {
+		return
+	}
 	if newAPIError = relay.PrepareRequestBilling(c, relayInfo); newAPIError != nil {
 		return
 	}
@@ -167,6 +171,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			break
 		}
 		service.AppendUsedChannel(c, channel.Id)
+		if newAPIError = contentFilter.Check(c, request, relayInfo.OriginModelName); newAPIError != nil {
+			break
+		}
 		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {
 			newAPIError = billingErr
 			break
