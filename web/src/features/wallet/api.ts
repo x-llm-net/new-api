@@ -121,6 +121,18 @@ export async function requestPayment(
   }
 }
 
+export async function requestFuguiPayment(
+  request: AmountRequest
+): Promise<PaymentResponse> {
+  const res = await api.post('/api/user/fugui/pay', request, {
+    skipBusinessError: true,
+  } as Record<string, unknown>)
+  return {
+    ...res.data,
+    url: res.data.url || (res as unknown as { url?: string }).url,
+  }
+}
+
 /**
  * Request Stripe payment
  */
@@ -244,5 +256,12 @@ export async function completeOrder(
   request: CompleteOrderRequest
 ): Promise<ApiResponse> {
   const res = await api.post('/api/user/topup/complete', request)
+  return res.data
+}
+
+export async function queryFuguiTopUp(
+  request: CompleteOrderRequest
+): Promise<ApiResponse> {
+  const res = await api.post('/api/user/topup/fugui/query', request)
   return res.data
 }

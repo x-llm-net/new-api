@@ -99,6 +99,18 @@ func isEpayTopUpEnabled() bool {
 	return isEpayWebhookConfigured() && len(operation_setting.PayMethods) > 0
 }
 
+func isFuguiTopUpEnabled() bool {
+	settings := setting.GetFuguiPaymentSettings()
+	return isPaymentComplianceConfirmed() && settings.Enabled && isFuguiWebhookConfigured()
+}
+
+func isFuguiWebhookConfigured() bool {
+	settings := setting.GetFuguiPaymentSettings()
+	return strings.TrimSpace(settings.MerchantID) != "" &&
+		strings.TrimSpace(settings.PrivateKey) != "" &&
+		strings.TrimSpace(settings.PlatformPublicKey) != ""
+}
+
 func isEpayWebhookConfigured() bool {
 	return strings.TrimSpace(operation_setting.PayAddress) != "" &&
 		strings.TrimSpace(operation_setting.EpayId) != "" &&

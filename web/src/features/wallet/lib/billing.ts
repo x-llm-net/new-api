@@ -70,8 +70,12 @@ export const PAYMENT_METHOD_NAMES: Record<string, string> = {
  */
 export function getPaymentMethodName(
   method: string,
-  t?: (key: string) => string
+  t?: (key: string) => string,
+  provider?: string
 ): string {
+  if (provider === 'fugui') {
+    return t ? t('WeChat Pay') : 'WeChat Pay'
+  }
   const name = PAYMENT_METHOD_NAMES[method] || method
   return t ? t(name) : name
 }
