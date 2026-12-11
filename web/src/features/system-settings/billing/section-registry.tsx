@@ -185,6 +185,13 @@ const BILLING_SECTIONS = [
           confirmedAt: settings['payment_setting.compliance_confirmed_at'] ?? 0,
           confirmedBy: settings['payment_setting.compliance_confirmed_by'] ?? 0,
         }}
+        fuguiDefaultValues={{
+          enabled: settings.FuguiEnabled,
+          merchant_id: settings.FuguiMerchantId,
+          private_key_configured: settings.FuguiPrivateKeyConfigured,
+          platform_public_key_configured:
+            settings.FuguiPlatformPublicKeyConfigured,
+        }}
       />
     ),
   },

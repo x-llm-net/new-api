@@ -28,6 +28,7 @@ import {
   getUserBillingHistory,
   getAllBillingHistory,
   completeOrder,
+  queryFuguiTopUp,
   isApiSuccess,
 } from '../api'
 import type { TopupRecord } from '../types'
@@ -94,7 +95,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
    * Complete a pending order (admin only)
    */
   const handleCompleteOrder = useCallback(
-    async (tradeNo: string) => {
+    async (tradeNo: string, paymentProvider?: string) => {
       if (!isAdmin) {
         toast.error(i18next.t('Admin access required'))
         return false
@@ -102,18 +103,22 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
 
       setCompleting(true)
       try {
-        const response = await completeOrder({ trade_no: tradeNo })
+        const request = { trade_no: tradeNo }
+        const response =
+          paymentProvider === 'fugui'
+            ? await queryFuguiTopUp(request)
+            : await completeOrder(request)
         if (isApiSuccess(response)) {
           toast.success(i18next.t('Order completed successfully'))
           // Refresh the list
           await fetchBillingHistory()
           return true
         } else {
-          handleServerError(response, i18next.t('Failed to complete order'))
+          handleServerError(response, i18next.t(paymentProvider === 'fugui' ? 'Failed to verify payment status' : 'Failed to complete order'))
           return false
         }
       } catch (error) {
-        handleServerError(error, i18next.t('Failed to complete order'))
+        handleServerError(error, i18next.t(paymentProvider === 'fugui' ? 'Failed to verify payment status' : 'Failed to complete order'))
         return false
       } finally {
         setCompleting(false)

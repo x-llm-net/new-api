@@ -54,6 +54,7 @@ import {
   getPaymentMethodName,
   formatTimestamp,
 } from '../../lib/billing'
+import type { TopupRecord } from '../../types'
 
 interface BillingHistoryDialogProps {
   open: boolean
@@ -80,16 +81,19 @@ export function BillingHistoryDialog({
     handleCompleteOrder,
   } = useBillingHistory()
 
-  const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
+  const [confirmOrder, setConfirmOrder] = useState<TopupRecord | null>(null)
   const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
 
   const totalPages = Math.ceil(total / pageSize)
 
   const handleConfirmComplete = async () => {
-    if (confirmTradeNo) {
-      const success = await handleCompleteOrder(confirmTradeNo)
+    if (confirmOrder) {
+      const success = await handleCompleteOrder(
+        confirmOrder.trade_no,
+        confirmOrder.payment_provider
+      )
       if (success) {
-        setConfirmTradeNo(null)
+        setConfirmOrder(null)
       }
     }
   }
@@ -240,7 +244,11 @@ export function BillingHistoryDialog({
                             {t('Payment Method')}
                           </Label>
                           <div className='text-sm font-medium'>
-                            {getPaymentMethodName(record.payment_method, t)}
+                            {getPaymentMethodName(
+                              record.payment_method,
+                              t,
+                              record.payment_provider
+                            )}
                           </div>
                         </div>
                         <div className='space-y-1'>
@@ -271,10 +279,12 @@ export function BillingHistoryDialog({
                           <Button
                             size='sm'
                             variant='outline'
-                            onClick={() => setConfirmTradeNo(record.trade_no)}
+                            onClick={() => setConfirmOrder(record)}
                             disabled={completing}
                           >
-                            {t('Complete Order')}
+                            {record.payment_provider === 'fugui'
+                              ? t('Verify Payment Status')
+                              : t('Complete Order')}
                           </Button>
                         </div>
                       )}
@@ -324,16 +334,24 @@ export function BillingHistoryDialog({
 
       {/* Confirm Complete Order Dialog */}
       <AlertDialog
-        open={!!confirmTradeNo}
-        onOpenChange={(open) => !open && setConfirmTradeNo(null)}
+        open={!!confirmOrder}
+        onOpenChange={(open) => !open && setConfirmOrder(null)}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('Complete Order')}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {confirmOrder?.payment_provider === 'fugui'
+                ? t('Verify Payment Status')
+                : t('Complete Order')}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {t(
-                'Are you sure you want to manually complete this order? The user will be credited with the corresponding quota.'
-              )}
+              {confirmOrder?.payment_provider === 'fugui'
+                ? t(
+                    'Query the payment provider. The account is credited only when the provider confirms payment.'
+                  )
+                : t(
+                    'Are you sure you want to manually complete this order? The user will be credited with the corresponding quota.'
+                  )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

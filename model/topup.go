@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -26,6 +27,7 @@ type TopUp struct {
 }
 
 const (
+	PaymentMethodFuguiWxpay   = "wxpay"
 	PaymentMethodStripe       = "stripe"
 	PaymentMethodCreem        = "creem"
 	PaymentMethodWaffo        = "waffo"
@@ -34,6 +36,7 @@ const (
 )
 
 const (
+	PaymentProviderFugui        = "fugui"
 	PaymentProviderEpay         = "epay"
 	PaymentProviderStripe       = "stripe"
 	PaymentProviderCreem        = "creem"
@@ -476,6 +479,9 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		if topUp.Status != common.TopUpStatusPending {
 			return errors.New("订单状态不是待支付，无法补单")
 		}
+		if topUp.PaymentProvider == PaymentProviderFugui {
+			return errors.New("微信支付订单需要通过平台查单后补单")
+		}
 
 		// 计算应充值额度：
 		// - Stripe 订单：Money 代表经分组倍率换算后的美元数量，直接 * QuotaPerUnit
@@ -521,6 +527,65 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 	RecordTopupLog(userId, fmt.Sprintf("管理员补单成功，充值金额: %v，支付金额：%f", logger.FormatQuota(quotaToAdd), payMoney), callerIp, paymentMethod, "admin")
 	return nil
 }
+
+// CompleteFuguiTopUp validates the paid amount and credits the wallet in the
+// same transaction as the order transition. Duplicate callbacks credit once.
+func CompleteFuguiTopUp(tradeNo, paidMoney, callerIP string) error {
+	paid, err := decimal.NewFromString(paidMoney)
+	if err != nil || !paid.IsPositive() || !paid.Equal(paid.Round(2)) {
+		return errors.New("微信支付金额无效")
+	}
+
+	var topUp TopUp
+	var quotaToAdd int
+	completed := false
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).Where("trade_no = ?", tradeNo).First(&topUp).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrTopUpNotFound
+			}
+			return err
+		}
+		if topUp.PaymentProvider != PaymentProviderFugui {
+			return ErrPaymentMethodMismatch
+		}
+		if math.IsNaN(topUp.Money) || math.IsInf(topUp.Money, 0) ||
+			!paid.Equal(decimal.NewFromFloat(topUp.Money).Round(2)) {
+			return errors.New("微信支付金额与充值订单不匹配")
+		}
+		if topUp.Status == common.TopUpStatusSuccess {
+			return nil
+		}
+		if topUp.Status != common.TopUpStatusPending {
+			return ErrTopUpStatusInvalid
+		}
+		var quotaErr error
+		quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
+			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
+		)
+		if quotaErr != nil || quotaToAdd <= 0 {
+			return ErrInvalidTopUpQuota
+		}
+		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
+			return err
+		}
+		topUp.Status = common.TopUpStatusSuccess
+		topUp.CompleteTime = common.GetTimestamp()
+		topUp.PaymentMethod = PaymentMethodFuguiWxpay
+		if err := tx.Save(&topUp).Error; err != nil {
+			return err
+		}
+		completed = true
+		return nil
+	})
+	if err != nil || !completed {
+		return err
+	}
+	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, "Fugui topup")
+	RecordTopupLog(topUp.UserId, fmt.Sprintf("微信支付充值成功，订单：%s，支付金额：%.2f", topUp.TradeNo, topUp.Money), callerIP, PaymentMethodFuguiWxpay, PaymentProviderFugui)
+	return nil
+}
+
 func RechargeCreem(referenceId string, customerEmail string, customerName string, callerIp string) (err error) {
 	if referenceId == "" {
 		return errors.New("未提供支付单号")

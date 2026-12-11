@@ -107,9 +107,9 @@ func ReconcileInvoiceCreditsForUser(userID int, cutoff int64) (int64, error) {
 	}
 	var topUps []TopUp
 	err := DB.Where(
-		"user_id = ? AND payment_provider = ? AND status = ? AND create_time >= ? AND money > 0",
+		"user_id = ? AND payment_provider IN ? AND status = ? AND create_time >= ? AND money > 0",
 		userID,
-		PaymentProviderEpay,
+		[]string{PaymentProviderEpay, PaymentProviderFugui},
 		common.TopUpStatusSuccess,
 		cutoff,
 	).Order("id asc").Find(&topUps).Error

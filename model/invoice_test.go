@@ -76,6 +76,21 @@ func TestReconcileInvoiceCreditsForUser_FiltersProviderStatusAndCutoff(t *testin
 	assert.Equal(t, int64(10000), credits[0].AmountCents)
 }
 
+func TestReconcileInvoiceCreditsIncludesSuccessfulFuguiRecharge(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, DB.Create(&TopUp{
+		UserId: 72, Money: 10, TradeNo: "invoice-fugui",
+		PaymentProvider: PaymentProviderFugui,
+		Status:          common.TopUpStatusSuccess, CreateTime: 2000,
+	}).Error)
+	created, err := ReconcileInvoiceCreditsForUser(72, 1000)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), created)
+	var credit InvoiceCredit
+	require.NoError(t, DB.Where("user_id = ?", 72).First(&credit).Error)
+	assert.Equal(t, int64(1000), credit.AmountCents)
+}
+
 func TestCreateInvoiceApplication_AllocatesFIFOAndCancelReleasesAmount(t *testing.T) {
 	truncateTables(t)
 	require.NoError(t, DB.Create(&[]InvoiceCredit{

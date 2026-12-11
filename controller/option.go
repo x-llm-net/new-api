@@ -136,6 +136,81 @@ type OptionUpdateRequest struct {
 	Value any    `json:"value"`
 }
 
+type UpdateFuguiPaymentSettingsRequest struct {
+	Enabled           bool   `json:"enabled"`
+	MerchantID        string `json:"merchant_id"`
+	PrivateKeyAction  string `json:"private_key_action"`
+	PrivateKey        string `json:"private_key"`
+	PublicKeyAction   string `json:"public_key_action"`
+	PlatformPublicKey string `json:"platform_public_key"`
+}
+
+func UpdateFuguiPaymentSettings(c *gin.Context) {
+	var request UpdateFuguiPaymentSettingsRequest
+	if err := common.DecodeJson(c.Request.Body, &request); err != nil {
+		common.ApiErrorMsg(c, "无效的参数")
+		return
+	}
+
+	settings := setting.GetFuguiPaymentSettings()
+	settings.Enabled = request.Enabled
+	settings.MerchantID = strings.TrimSpace(request.MerchantID)
+	if err := updateFuguiCredential(&settings.PrivateKey, request.PrivateKeyAction, request.PrivateKey); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := updateFuguiCredential(&settings.PlatformPublicKey, request.PublicKeyAction, request.PlatformPublicKey); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := service.ValidateFuguiPaymentSettings(settings); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	value, err := common.Marshal(settings)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := model.UpdateOptionsBulk(map[string]string{
+		setting.FuguiPaymentSettingsOptionKey: string(value),
+	}); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	settingsView := setting.FuguiPaymentSettingsForAdmin()
+	recordManageAudit(c, "option.fugui_payment.update", map[string]any{
+		"enabled":                        settings.Enabled,
+		"merchant_id":                    settings.MerchantID,
+		"private_key_configured":         settingsView["private_key_configured"],
+		"platform_public_key_configured": settingsView["platform_public_key_configured"],
+	})
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": settingsView})
+}
+
+func updateFuguiCredential(current *string, action, value string) error {
+	switch action {
+	case "", "keep":
+		if value != "" {
+			return fmt.Errorf("密钥操作类型无效")
+		}
+	case "replace":
+		if strings.TrimSpace(value) == "" {
+			return fmt.Errorf("新密钥不能为空")
+		}
+		*current = strings.TrimSpace(value)
+	case "clear":
+		if value != "" {
+			return fmt.Errorf("清除密钥时不能同时提交新密钥")
+		}
+		*current = ""
+	default:
+		return fmt.Errorf("密钥操作类型无效")
+	}
+	return nil
+}
+
 func UpdatePasskeyDomains(c *gin.Context) {
 	var request struct {
 		RPID                *string `json:"rp_id"`
@@ -188,6 +263,10 @@ func UpdateOption(c *gin.Context) {
 			"success": false,
 			"message": "无效的参数",
 		})
+		return
+	}
+	if option.Key == setting.FuguiPaymentSettingsOptionKey {
+		common.ApiErrorMsg(c, "请使用微信支付专用设置接口")
 		return
 	}
 	switch option.Value.(type) {

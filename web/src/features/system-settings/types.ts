@@ -39,6 +39,28 @@ export type UpdateOptionResponse = {
   message: string
 }
 
+export type UpdateFuguiPaymentSettingsRequest = {
+  enabled: boolean
+  merchant_id: string
+  private_key_action: 'keep' | 'replace' | 'clear'
+  private_key: string
+  public_key_action: 'keep' | 'replace' | 'clear'
+  platform_public_key: string
+}
+
+export type FuguiPaymentSettingsStatus = {
+  enabled: boolean
+  merchant_id: string
+  private_key_configured: boolean
+  platform_public_key_configured: boolean
+}
+
+export type UpdateFuguiPaymentSettingsResponse = {
+  success: boolean
+  message: string
+  data?: FuguiPaymentSettingsStatus
+}
+
 export interface PasskeyDomainChange {
   rp_id: string
   legacy_rp_ids: string
@@ -321,6 +343,10 @@ export type BillingSettings = {
   'payment_setting.compliance_confirmed_at': number
   'payment_setting.compliance_confirmed_by': number
   'payment_setting.compliance_confirmed_ip': string
+  FuguiEnabled: boolean
+  FuguiMerchantId: string
+  FuguiPrivateKeyConfigured: boolean
+  FuguiPlatformPublicKeyConfigured: boolean
   StripeApiSecret: string
   StripeWebhookSecret: string
   StripePriceId: string

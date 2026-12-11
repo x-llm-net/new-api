@@ -187,6 +187,14 @@ func InitOptionMap() {
 	common.OptionMap["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
 	common.OptionMap["ExposeRatioEnabled"] = strconv.FormatBool(ratio_setting.IsExposeRatioEnabled())
 
+	fuguiSettings := setting.GetFuguiPaymentSettings()
+	common.OptionMap["FuguiEnabled"] = strconv.FormatBool(fuguiSettings.Enabled)
+	common.OptionMap["FuguiMerchantId"] = fuguiSettings.MerchantID
+	common.OptionMap["FuguiPrivateKeyConfigured"] = strconv.FormatBool(fuguiSettings.PrivateKey != "")
+	common.OptionMap["FuguiPlatformPublicKeyConfigured"] = strconv.FormatBool(fuguiSettings.PlatformPublicKey != "")
+	fuguiSettingsJSON, _ := common.Marshal(setting.FuguiPaymentSettingsForAdmin())
+	common.OptionMap[setting.FuguiPaymentSettingsOptionKey] = string(fuguiSettingsJSON)
+
 	// 自动添加所有注册的模型配置
 	modelConfigs := config.GlobalConfig.ExportAllConfigs()
 	maps.Copy(common.OptionMap, modelConfigs)
@@ -229,6 +237,10 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if key == setting.FuguiPaymentSettingsOptionKey {
+		var settings setting.FuguiPaymentSettings
+		return common.UnmarshalJsonStr(value, &settings)
+	}
 	if err := operation_setting.ValidateQuotaOption(key, value); err != nil {
 		return err
 	}
@@ -348,6 +360,25 @@ func UpdateOptionsBulk(values map[string]string) error {
 }
 
 func updateOptionMap(key string, value string) (err error) {
+	if key == setting.FuguiPaymentSettingsOptionKey {
+		var fuguiSettings setting.FuguiPaymentSettings
+		if err := common.UnmarshalJsonStr(value, &fuguiSettings); err != nil {
+			return err
+		}
+		setting.SetFuguiPaymentSettings(fuguiSettings)
+		redactedSettings, err := common.Marshal(setting.FuguiPaymentSettingsForAdmin())
+		if err != nil {
+			return err
+		}
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap[key] = string(redactedSettings)
+		common.OptionMap["FuguiEnabled"] = strconv.FormatBool(fuguiSettings.Enabled)
+		common.OptionMap["FuguiMerchantId"] = fuguiSettings.MerchantID
+		common.OptionMap["FuguiPrivateKeyConfigured"] = strconv.FormatBool(fuguiSettings.PrivateKey != "")
+		common.OptionMap["FuguiPlatformPublicKeyConfigured"] = strconv.FormatBool(fuguiSettings.PlatformPublicKey != "")
+		common.OptionMapRWMutex.Unlock()
+		return nil
+	}
 	if key == retiredThemeOptionKey {
 		common.OptionMapRWMutex.Lock()
 		delete(common.OptionMap, key)

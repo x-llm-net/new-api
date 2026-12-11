@@ -95,9 +95,27 @@ func GetTopUpInfo(c *gin.Context) {
 			payMethods = append(payMethods, waffoMethod)
 		}
 	}
+	if isFuguiTopUpEnabled() {
+		hasFugui := false
+		for _, method := range payMethods {
+			if method["type"] == fuguiWxpayMethod {
+				hasFugui = true
+				break
+			}
+		}
+		if !hasFugui {
+			payMethods = append(payMethods, map[string]string{
+				"name":      "微信支付",
+				"type":      fuguiWxpayMethod,
+				"color":     "#07C160",
+				"min_topup": strconv.FormatInt(getMinTopup(), 10),
+			})
+		}
+	}
 
 	data := gin.H{
 		"enable_online_topup":              isEpayTopUpEnabled(),
+		"enable_fugui_topup":               isFuguiTopUpEnabled(),
 		"enable_stripe_topup":              isStripeTopUpEnabled(),
 		"enable_creem_topup":               isCreemTopUpEnabled(),
 		"enable_waffo_topup":               enableWaffo,
@@ -114,6 +132,7 @@ func GetTopUpInfo(c *gin.Context) {
 		"creem_products":          setting.CreemProducts,
 		"pay_methods":             payMethods,
 		"min_topup":               operation_setting.MinTopUp,
+		"fugui_min_topup":         getMinTopup(),
 		"stripe_min_topup":        setting.StripeMinTopUp,
 		"waffo_min_topup":         setting.WaffoMinTopUp,
 		"waffo_pancake_min_topup": setting.WaffoPancakeMinTopUp,

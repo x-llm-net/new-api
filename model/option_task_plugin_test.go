@@ -74,3 +74,34 @@ export function parseTaskResult() { return {}; }
 	assert.False(t, ok)
 	assert.Equal(t, []string{key}, jsplugin.DefaultRegistry.Snapshot().DisabledFactory)
 }
+
+func TestFuguiPaymentSettingsOptionPublishesOnlyRedactedCredentials(t *testing.T) {
+	originalMap := common.OptionMap
+	originalSettings := setting.GetFuguiPaymentSettings()
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap = map[string]string{}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = originalMap
+		common.OptionMapRWMutex.Unlock()
+		setting.SetFuguiPaymentSettings(originalSettings)
+	})
+
+	settings := setting.FuguiPaymentSettings{
+		Enabled:           true,
+		MerchantID:        "12345",
+		PrivateKey:        "secret-merchant-private-key",
+		PlatformPublicKey: "platform-public-key",
+	}
+	value, err := common.Marshal(settings)
+	require.NoError(t, err)
+	require.NoError(t, updateOptionMap(setting.FuguiPaymentSettingsOptionKey, string(value)))
+
+	assert.Equal(t, settings, setting.GetFuguiPaymentSettings())
+	assert.NotContains(t, common.OptionMap[setting.FuguiPaymentSettingsOptionKey], settings.PrivateKey)
+	assert.NotContains(t, common.OptionMap[setting.FuguiPaymentSettingsOptionKey], settings.PlatformPublicKey)
+	assert.Equal(t, "true", common.OptionMap["FuguiEnabled"])
+	assert.Equal(t, "true", common.OptionMap["FuguiPrivateKeyConfigured"])
+	assert.Equal(t, "true", common.OptionMap["FuguiPlatformPublicKeyConfigured"])
+}

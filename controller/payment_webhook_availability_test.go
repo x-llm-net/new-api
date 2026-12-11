@@ -5,6 +5,7 @@ import (
 
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -166,4 +167,46 @@ func TestEpayWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 
 	operation_setting.PayMethods = nil
 	require.False(t, isEpayWebhookEnabled())
+}
+
+func TestFuguiTopUpRequiresComplianceAndConfiguredCredentials(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	previous := setting.GetFuguiPaymentSettings()
+	t.Cleanup(func() { setting.SetFuguiPaymentSettings(previous) })
+
+	setting.SetFuguiPaymentSettings(setting.FuguiPaymentSettings{
+		Enabled:    true,
+		MerchantID: "12345",
+	})
+	require.False(t, isFuguiTopUpEnabled())
+	require.False(t, isFuguiWebhookConfigured())
+
+	setting.SetFuguiPaymentSettings(setting.FuguiPaymentSettings{
+		Enabled:           true,
+		MerchantID:        "12345",
+		PrivateKey:        "merchant-private-key",
+		PlatformPublicKey: "platform-public-key",
+	})
+	require.True(t, isFuguiTopUpEnabled())
+	require.True(t, isFuguiWebhookConfigured())
+
+	setting.SetFuguiPaymentSettings(setting.FuguiPaymentSettings{
+		MerchantID:        "12345",
+		PrivateKey:        "merchant-private-key",
+		PlatformPublicKey: "platform-public-key",
+	})
+	require.False(t, isFuguiTopUpEnabled())
+	require.True(t, isFuguiWebhookConfigured())
+}
+
+func TestUpdateFuguiCredentialKeepsReplacesAndClearsExplicitly(t *testing.T) {
+	privateKey := "existing-private-key"
+	require.NoError(t, updateFuguiCredential(&privateKey, "keep", ""))
+	assert.Equal(t, "existing-private-key", privateKey)
+	assert.Error(t, updateFuguiCredential(&privateKey, "keep", "replacement"))
+	assert.Error(t, updateFuguiCredential(&privateKey, "replace", " "))
+	require.NoError(t, updateFuguiCredential(&privateKey, "replace", " new-private-key "))
+	assert.Equal(t, "new-private-key", privateKey)
+	require.NoError(t, updateFuguiCredential(&privateKey, "clear", ""))
+	assert.Empty(t, privateKey)
 }

@@ -28,6 +28,7 @@ import {
   calculateWaffoAmount,
   calculateWaffoPancakeAmount,
   requestPayment,
+  requestFuguiPayment,
   requestStripePayment,
   isApiSuccess,
 } from '../api'
@@ -35,9 +36,15 @@ import {
   isStripePayment,
   isWaffoPayment,
   isWaffoPancakePayment,
+  isFuguiPayment,
   submitPaymentForm,
 } from '../lib'
-import type { AmountRequest, AmountResponse } from '../types'
+import type {
+  AmountRequest,
+  AmountResponse,
+  PaymentResponse,
+  StripePaymentResponse,
+} from '../types'
 
 // ============================================================================
 // Payment Hook
@@ -114,17 +121,24 @@ export function usePayment() {
         setProcessing(true)
 
         const isStripe = isStripePayment(paymentType)
+        const isFugui = isFuguiPayment(paymentType)
         const amount = Math.floor(topupAmount)
 
-        const response = isStripe
-          ? await requestStripePayment({
-              amount,
-              payment_method: 'stripe',
-            })
-          : await requestPayment({
-              amount,
-              payment_method: paymentType,
-            })
+        let paymentRequest: Promise<PaymentResponse | StripePaymentResponse>
+        if (isStripe) {
+          paymentRequest = requestStripePayment({
+            amount,
+            payment_method: 'stripe',
+          })
+        } else if (isFugui) {
+          paymentRequest = requestFuguiPayment({ amount })
+        } else {
+          paymentRequest = requestPayment({
+            amount,
+            payment_method: paymentType,
+          })
+        }
+        const response = await paymentRequest
 
         if (!isApiSuccess(response)) {
           handleServerError(response, i18next.t('Payment request failed'))

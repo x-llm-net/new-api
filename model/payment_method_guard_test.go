@@ -1,10 +1,17 @@
 package model
 
 import (
+	"os"
+	"sync"
 	"testing"
+
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -190,6 +197,22 @@ func createEpayTestOrder(t *testing.T, userId int, tradeNo string, provider stri
 	return topUp
 }
 
+func createFuguiTestOrder(t *testing.T, userID int, tradeNo, provider, status string) TopUp {
+	t.Helper()
+	topUp := TopUp{
+		UserId:          userID,
+		Amount:          2,
+		Money:           10,
+		TradeNo:         tradeNo,
+		PaymentMethod:   PaymentMethodFuguiWxpay,
+		PaymentProvider: provider,
+		CreateTime:      common.GetTimestamp(),
+		Status:          status,
+	}
+	require.NoError(t, DB.Create(&topUp).Error)
+	return topUp
+}
+
 func TestRechargeEpayCreditsQuotaExactlyOnce(t *testing.T) {
 	truncateTables(t)
 
@@ -350,6 +373,149 @@ func TestRechargeEpayEnforcesFinalWalletQuotaLimit(t *testing.T) {
 			}
 			assert.Equal(t, tc.wantQuota, getUserQuotaForPaymentGuardTest(t, user.Id))
 			assert.Equal(t, tc.wantStatus, getTopUpStatusForPaymentGuardTest(t, order.TradeNo))
+		})
+	}
+}
+
+func TestCompleteFuguiTopUpValidatesAmountAndCreditsOnce(t *testing.T) {
+	truncateTables(t)
+	useUserCacheMiniRedis(t)
+	oldQuotaPerUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 5
+	t.Cleanup(func() { common.QuotaPerUnit = oldQuotaPerUnit })
+	user := insertUserForPaymentGuardTest(t, 701, 7)
+	require.NoError(t, populateUserCache(*user))
+	order := createFuguiTestOrder(t, user.Id, "FUGUI-ONCE", PaymentProviderFugui, common.TopUpStatusPending)
+
+	require.Error(t, CompleteFuguiTopUp(order.TradeNo, "10.15", "127.0.0.1"))
+	assert.Equal(t, 7, getUserQuotaForPaymentGuardTest(t, user.Id))
+	assert.Equal(t, common.TopUpStatusPending, getTopUpStatusForPaymentGuardTest(t, order.TradeNo))
+	require.Error(t, ManualCompleteTopUp(order.TradeNo, "127.0.0.1"))
+	require.NoError(t, CompleteFuguiTopUp(order.TradeNo, "10.00", "127.0.0.1"))
+	require.NoError(t, CompleteFuguiTopUp(order.TradeNo, "10.00", "127.0.0.1"))
+	assert.Equal(t, 17, getUserQuotaForPaymentGuardTest(t, user.Id))
+	assert.Equal(t, common.TopUpStatusSuccess, getTopUpStatusForPaymentGuardTest(t, order.TradeNo))
+	cached, err := cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 17, cached.Quota)
+	var count int64
+	require.NoError(t, LOG_DB.Model(&Log{}).Where("user_id = ? AND type = ?", user.Id, LogTypeTopup).Count(&count).Error)
+	assert.Equal(t, int64(1), count)
+}
+
+func TestCompleteFuguiTopUpRejectsProviderStatusAndQuotaOverflow(t *testing.T) {
+	cases := []struct {
+		name, provider, status, paid string
+		quota                        int
+	}{
+		{"provider", PaymentProviderEpay, common.TopUpStatusPending, "10.00", 0},
+		{"expired", PaymentProviderFugui, common.TopUpStatusExpired, "10.00", 0},
+		{"negative amount", PaymentProviderFugui, common.TopUpStatusPending, "-10", 0},
+		{"subcent amount", PaymentProviderFugui, common.TopUpStatusPending, "10.001", 0},
+		{"wallet capacity", PaymentProviderFugui, common.TopUpStatusPending, "10", common.MaxWalletQuota},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			truncateTables(t)
+			user := insertUserForPaymentGuardTest(t, 702, tc.quota)
+			order := createFuguiTestOrder(t, user.Id, "FUGUI-REJECT", tc.provider, tc.status)
+			require.Error(t, CompleteFuguiTopUp(order.TradeNo, tc.paid, "127.0.0.1"))
+			assert.Equal(t, tc.quota, getUserQuotaForPaymentGuardTest(t, user.Id))
+			assert.Equal(t, tc.status, getTopUpStatusForPaymentGuardTest(t, order.TradeNo))
+		})
+	}
+}
+
+// Set these DSNs only to disposable databases. This exercises real row locks,
+// atomic wallet credits and rollback on the supported server databases.
+func TestFuguiSettlementDatabaseCompatibility(t *testing.T) {
+	for _, engine := range []struct {
+		name, envKey string
+		databaseType common.DatabaseType
+	}{
+		{"mysql", "FUGUI_TEST_MYSQL_DSN", common.DatabaseTypeMySQL},
+		{"postgres", "FUGUI_TEST_POSTGRES_DSN", common.DatabaseTypePostgreSQL},
+	} {
+		t.Run(engine.name, func(t *testing.T) {
+			dsn := os.Getenv(engine.envKey)
+			if dsn == "" {
+				t.Skip("disposable database DSN not configured")
+			}
+			var dialect gorm.Dialector
+			if engine.name == "mysql" {
+				dialect = mysql.Open(dsn)
+			} else {
+				dialect = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(dialect, &gorm.Config{})
+			require.NoError(t, err)
+			oldDB, oldLogDB := DB, LOG_DB
+			DB, LOG_DB = db, db
+			common.SetDatabaseTypes(engine.databaseType, engine.databaseType)
+			initCol()
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				DB, LOG_DB = oldDB, oldLogDB
+				common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+				initCol()
+				require.NoError(t, sqlDB.Close())
+			})
+			require.NoError(t, db.AutoMigrate(
+				&Task{}, &User{}, &UserSession{}, &AuthFlow{}, &ExternalIdentityClaim{},
+				&Token{}, &PasskeyCredential{}, &TwoFA{}, &TwoFABackupCode{}, &Log{},
+				&Channel{}, &QuotaData{}, &Ability{}, &TopUp{}, &SubscriptionPlan{},
+				&SubscriptionOrder{}, &UserSubscription{}, &UserOAuthBinding{}, &PerfMetric{},
+				&SystemInstance{}, &SystemTask{}, &SystemTaskLock{}, &InvoiceCredit{},
+				&InvoiceApplication{}, &InvoiceAllocation{}, &Option{},
+			))
+			t.Run("settings persistence redacts public option values", func(t *testing.T) {
+				originalSettings := setting.GetFuguiPaymentSettings()
+				common.OptionMapRWMutex.Lock()
+				originalOptionMap := common.OptionMap
+				common.OptionMap = make(map[string]string)
+				common.OptionMapRWMutex.Unlock()
+				t.Cleanup(func() {
+					setting.SetFuguiPaymentSettings(originalSettings)
+					common.OptionMapRWMutex.Lock()
+					common.OptionMap = originalOptionMap
+					common.OptionMapRWMutex.Unlock()
+				})
+				settings := setting.FuguiPaymentSettings{
+					Enabled: true, MerchantID: "12345", PrivateKey: "secret-key", PlatformPublicKey: "platform-key",
+				}
+				value, err := common.Marshal(settings)
+				require.NoError(t, err)
+				require.NoError(t, UpdateOptionsBulk(map[string]string{setting.FuguiPaymentSettingsOptionKey: string(value)}))
+				var stored Option
+				require.NoError(t, db.Where(commonKeyCol+" = ?", setting.FuguiPaymentSettingsOptionKey).First(&stored).Error)
+				assert.Contains(t, stored.Value, settings.PrivateKey)
+				assert.NotContains(t, common.OptionMap[setting.FuguiPaymentSettingsOptionKey], settings.PrivateKey)
+				assert.NotContains(t, common.OptionMap[setting.FuguiPaymentSettingsOptionKey], settings.PlatformPublicKey)
+			})
+			t.Run("amount and duplicate callbacks", TestCompleteFuguiTopUpValidatesAmountAndCreditsOnce)
+			t.Run("invalid orders and quota rollback", TestCompleteFuguiTopUpRejectsProviderStatusAndQuotaOverflow)
+			t.Run("simultaneous callbacks credit once", func(t *testing.T) {
+				truncateTables(t)
+				user := insertUserForPaymentGuardTest(t, 703, 0)
+				order := createFuguiTestOrder(t, user.Id, "FUGUI-CONCURRENT", PaymentProviderFugui, common.TopUpStatusPending)
+				start := make(chan struct{})
+				results := make(chan error, 2)
+				var workers sync.WaitGroup
+				for range 2 {
+					workers.Go(func() {
+						<-start
+						results <- CompleteFuguiTopUp(order.TradeNo, "10.00", "127.0.0.1")
+					})
+				}
+				close(start)
+				workers.Wait()
+				close(results)
+				for err := range results {
+					require.NoError(t, err)
+				}
+				assert.Equal(t, int(2*common.QuotaPerUnit), getUserQuotaForPaymentGuardTest(t, user.Id))
+			})
 		})
 	}
 }
