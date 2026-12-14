@@ -65,7 +65,7 @@ func NewContentFilterCheck() *ContentFilterCheck {
 }
 
 func (check *ContentFilterCheck) Check(c *gin.Context, request dto.Request, modelName string) *types.NewAPIError {
-	if check == nil || !check.snapshot.IncludesChannel(c.GetInt("channel_id")) {
+	if check == nil || !check.snapshot.IncludesUser(c.GetInt("id")) || !check.snapshot.IncludesChannel(c.GetInt("channel_id")) {
 		return nil
 	}
 	mapped := modelName

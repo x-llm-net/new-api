@@ -18,9 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+const userIdsSchema = z.array(z.number().int().positive()).max(10000)
+
 export const contentFilterSchema = z.object({
   enabled: z.boolean(),
   mode: z.enum(['block', 'observe']),
+  user_ids: userIdsSchema.nullable(),
   all_channels: z.boolean(),
   channel_ids: z.array(z.number().int().positive()).max(10000),
   all_models: z.boolean(),
@@ -45,6 +48,7 @@ export function defaultContentFilter(): ContentFilterConfig {
   return {
     enabled: false,
     mode: 'block',
+    user_ids: null,
     all_channels: false,
     channel_ids: [],
     all_models: false,
@@ -56,8 +60,18 @@ export function defaultContentFilter(): ContentFilterConfig {
 
 export function parseContentFilter(raw: string): ContentFilterConfig {
   return raw
-    ? contentFilterSchema.parse(JSON.parse(raw))
+    ? contentFilterSchema.parse({ user_ids: null, ...JSON.parse(raw) })
     : defaultContentFilter()
+}
+
+export function parseContentFilterUserIds(text: string): number[] | null {
+  const parts = text
+    .trim()
+    .split(/[\s,，]+/)
+    .filter(Boolean)
+  if (!parts.every((part) => /^\d+$/.test(part))) return null
+  const result = userIdsSchema.safeParse([...new Set(parts.map(Number))])
+  return result.success ? result.data : null
 }
 
 export function mergeContentFilterRules(

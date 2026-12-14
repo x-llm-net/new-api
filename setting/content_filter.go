@@ -26,6 +26,7 @@ type ContentFilterRule struct {
 type ContentFilterConfig struct {
 	Enabled       bool                `json:"enabled"`
 	Mode          string              `json:"mode"`
+	UserIDs       []int               `json:"user_ids"` // nil means all users; an empty list matches nobody.
 	AllChannels   bool                `json:"all_channels"`
 	ChannelIDs    []int               `json:"channel_ids"`
 	AllModels     bool                `json:"all_models"`
@@ -44,6 +45,7 @@ type ContentFilterSnapshot struct {
 	maxWord  int
 	rules    map[string]string
 	channels map[int]bool
+	users    map[int]bool
 	models   map[string]bool
 }
 
@@ -67,8 +69,17 @@ func ParseContentFilter(raw string) (*ContentFilterSnapshot, error) {
 	if cfg.Mode != "block" && cfg.Mode != "observe" {
 		return nil, fmt.Errorf("content filter mode must be block or observe")
 	}
-	if len(cfg.Rules) > 5000 || len(cfg.Models) > 10000 || len(cfg.ChannelIDs) > 10000 {
+	if len(cfg.Rules) > 5000 || len(cfg.Models) > 10000 || len(cfg.ChannelIDs) > 10000 || len(cfg.UserIDs) > 10000 {
 		return nil, fmt.Errorf("content filter configuration has too many entries")
+	}
+	if cfg.UserIDs != nil {
+		s.users = make(map[int]bool, len(cfg.UserIDs))
+		for _, id := range cfg.UserIDs {
+			if id <= 0 || int64(id) > 1<<53-1 {
+				return nil, fmt.Errorf("user IDs must be positive safe integers")
+			}
+			s.users[id] = true
+		}
 	}
 	for _, id := range cfg.ChannelIDs {
 		if id <= 0 {
@@ -181,6 +192,10 @@ func (s *ContentFilterSnapshot) Applies(channelID int, model string) bool {
 
 func (s *ContentFilterSnapshot) IncludesChannel(channelID int) bool {
 	return s != nil && s.Config.Enabled && len(s.rules) > 0 && (s.Config.AllChannels || s.channels[channelID])
+}
+
+func (s *ContentFilterSnapshot) IncludesUser(userID int) bool {
+	return s != nil && (s.users == nil || s.users[userID])
 }
 
 func (s *ContentFilterSnapshot) Match(text string) string {

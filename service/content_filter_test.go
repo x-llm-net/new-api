@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -104,6 +105,58 @@ func TestContentFilterRetrySelectionAndHotReload(t *testing.T) {
 	require.NoError(t, setting.ApplyContentFilter(string(data)))
 	assert.Nil(t, NewContentFilterCheck(), "new requests see the updated disabled policy")
 	assert.NotNil(t, check.Check(c, request, "gpt-6"), "an in-flight request retains its policy snapshot")
+}
+
+func TestContentFilterUserScope(t *testing.T) {
+	request := &dto.OpenAIResponsesRequest{Input: []byte(`"blocked-phrase"`)}
+	for _, tc := range []struct {
+		name    string
+		users   []int
+		user    int
+		channel int
+		model   string
+		blocked bool
+	}{
+		{"legacy all users", nil, 7, 87, "gpt-6", true},
+		{"included user", []int{42}, 42, 87, "gpt-6", true},
+		{"other user", []int{42}, 7, 87, "gpt-6", false},
+		{"no authenticated user", []int{42}, 0, 87, "gpt-6", false},
+		{"empty user list", []int{}, 42, 87, "gpt-6", false},
+		{"excluded channel", []int{42}, 42, 88, "gpt-6", false},
+		{"excluded model", []int{42}, 42, 87, "gemini-test", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := contentFilterFixture()
+			cfg.UserIDs = tc.users
+			publishContentFilter(t, cfg)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Set("id", tc.user)
+			c.Set("channel_id", tc.channel)
+			check := NewContentFilterCheck()
+			err := check.Check(c, request, tc.model)
+			if !tc.blocked {
+				require.Nil(t, err)
+				assert.Empty(t, RequestPolicy(c).Events())
+				return
+			}
+			require.NotNil(t, err)
+			assert.Equal(t, ContentFilterBlocked, err.GetErrorCode())
+			assert.Equal(t, http.StatusForbidden, err.StatusCode)
+			assert.False(t, ShouldRetryRelayError(c, err, 2))
+		})
+	}
+}
+
+func TestContentFilterRejectsInvalidUserIDs(t *testing.T) {
+	for _, raw := range []string{
+		`{"mode":"block","user_ids":[0]}`,
+		`{"mode":"block","user_ids":[-1]}`,
+		`{"mode":"block","user_ids":["42"]}`,
+		`{"mode":"block","user_ids":[9007199254740992]}`,
+	} {
+		_, err := setting.ParseContentFilter(raw)
+		assert.Error(t, err, raw)
+	}
 }
 
 func TestContentFilterObserveDoesNotDuplicateInitialAttempt(t *testing.T) {

@@ -47,7 +47,7 @@ func TestRelayContentFilterRejectsBeforeBillingAndUpstream(t *testing.T) {
 			require.NoError(t, setting.ApplyContentFilter(`{"enabled":false,"mode":"block"}`))
 		}
 	})
-	require.NoError(t, setting.ApplyContentFilter(`{"enabled":true,"mode":"block","channel_ids":[87],"model_families":["gpt","claude"],"rules":[{"id":"fixture","text":"blocked-phrase","enabled":true,"mode":"substring"}]}`))
+	require.NoError(t, setting.ApplyContentFilter(`{"enabled":true,"mode":"block","user_ids":[42],"channel_ids":[87],"model_families":["gpt","claude"],"rules":[{"id":"fixture","text":"blocked-phrase","enabled":true,"mode":"substring"}]}`))
 	for _, tc := range []struct {
 		name, path, model, body string
 		format                  types.RelayFormat
@@ -61,6 +61,7 @@ func TestRelayContentFilterRejectsBeforeBillingAndUpstream(t *testing.T) {
 			ctx, _ := gin.CreateTestContext(recorder)
 			ctx.Request = httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
 			ctx.Request.Header.Set("Content-Type", "application/json")
+			ctx.Set("id", 42)
 			ctx.Set("channel_id", 87)
 			ctx.Set(common.RequestIdKey, "content-filter-integration")
 			common.SetContextKey(ctx, constant.ContextKeyOriginalModel, tc.model)

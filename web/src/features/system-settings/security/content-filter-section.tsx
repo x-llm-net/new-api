@@ -32,6 +32,8 @@ import {
   FormLabel,
   FormMessage,
 } from '@/components/ui/form'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -52,6 +54,7 @@ import {
   contentFilterSchema,
   defaultContentFilter,
   parseContentFilter,
+  parseContentFilterUserIds,
   type ContentFilterConfig,
 } from './content-filter-config'
 import { ContentFilterDiagnostics } from './content-filter-diagnostics'
@@ -72,6 +75,9 @@ export function ContentFilterSection(props: { raw: string }) {
   })
   const update = useUpdateOption()
   const [rulesValid, setRulesValid] = useState(true)
+  const [userIdsDraft, setUserIdsDraft] = useState(
+    () => parsed.config.user_ids?.join(', ') ?? ''
+  )
   const channels = useQuery({
     queryKey: ['content-filter-channels'],
     queryFn: getUpstreamChannels,
@@ -79,14 +85,17 @@ export function ContentFilterSection(props: { raw: string }) {
   })
   useEffect(() => {
     form.reset(parsed.config)
+    setUserIdsDraft(parsed.config.user_ids?.join(', ') ?? '')
   }, [parsed.config, form])
   const config = form.watch()
+  const userIds = parseContentFilterUserIds(userIdsDraft)
+  const userIdsValid = config.user_ids === null || userIds !== null
   const channelOptions = (channels.data ?? []).map((channel) => ({
     value: String(channel.id),
     label: `${channel.id} · ${channel.name}`,
   }))
   const save = form.handleSubmit(async (values) => {
-    if (!rulesValid) return
+    if (!rulesValid || !userIdsValid) return
     await update.mutateAsync({
       key: 'ContentFilter',
       value: JSON.stringify(values),
@@ -104,7 +113,7 @@ export function ContentFilterSection(props: { raw: string }) {
           <SettingsPageFormActions
             onSave={save}
             isSaving={update.isPending}
-            isSaveDisabled={!rulesValid}
+            isSaveDisabled={!rulesValid || !userIdsValid}
           />
           <SettingsSwitchField
             controlId='content-filter-enabled'
@@ -146,6 +155,49 @@ export function ContentFilterSection(props: { raw: string }) {
               </FormItem>
             )}
           />
+          <SettingsSwitchField
+            controlId='content-filter-all-users'
+            label={t('Apply to all users')}
+            checked={config.user_ids === null}
+            onCheckedChange={(value) =>
+              form.setValue('user_ids', value ? null : (userIds ?? []), {
+                shouldDirty: true,
+              })
+            }
+          />
+          {config.user_ids !== null && (
+            <div className='space-y-2'>
+              <Label htmlFor='content-filter-user-ids'>{t('User IDs')}</Label>
+              <Input
+                id='content-filter-user-ids'
+                value={userIdsDraft}
+                placeholder={t('Comma-separated user IDs')}
+                aria-invalid={!userIdsValid}
+                aria-describedby='content-filter-user-ids-message'
+                onChange={(event) => {
+                  const draft = event.target.value
+                  setUserIdsDraft(draft)
+                  const ids = parseContentFilterUserIds(draft)
+                  if (ids !== null) {
+                    form.setValue('user_ids', ids, { shouldDirty: true })
+                  }
+                }}
+              />
+              <p
+                id='content-filter-user-ids-message'
+                role={userIdsValid ? undefined : 'alert'}
+                className={
+                  userIdsValid
+                    ? 'text-muted-foreground text-sm'
+                    : 'text-destructive text-sm'
+                }
+              >
+                {userIdsValid
+                  ? t('An empty list matches no users.')
+                  : t('Enter up to 10,000 valid positive user IDs.')}
+              </p>
+            </div>
+          )}
           <SettingsSwitchField
             controlId='content-filter-all-channels'
             label={t('Apply to all channels')}

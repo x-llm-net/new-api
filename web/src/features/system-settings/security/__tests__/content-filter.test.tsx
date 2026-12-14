@@ -108,6 +108,41 @@ test('default configuration is disabled and selects GPT and Claude only', () => 
     model_families: ['gpt', 'claude'],
   })
   expect(() => parseContentFilter('{invalid')).toThrow()
+  const legacy = { ...defaultContentFilter(), user_ids: undefined }
+  expect(parseContentFilter(JSON.stringify(legacy)).user_ids).toBeNull()
+})
+
+test('saving the user scope preserves the channel and model selections', async () => {
+  await renderFilter()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('switch', { name: 'Apply to all users' }))
+  const ids = screen.getByRole('textbox', { name: 'User IDs' })
+  fireEvent.change(ids, { target: { value: '42, 42, 87' } })
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
+  const request = vi.mocked(api.put).mock.calls[0][1] as { value: string }
+  expect(JSON.parse(request.value)).toMatchObject({
+    user_ids: [42, 87],
+    all_channels: false,
+    model_families: ['gpt', 'claude'],
+  })
+})
+
+test('restricting users with an empty list saves zero matches and invalid IDs cannot be saved', async () => {
+  await renderFilter()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('switch', { name: 'Apply to all users' }))
+  const ids = screen.getByRole('textbox', { name: 'User IDs' })
+  const save = screen.getByRole('button', { name: 'Save Changes' })
+  fireEvent.change(ids, { target: { value: '-1' } })
+  expect(ids).toHaveAttribute('aria-invalid', 'true')
+  expect(save).toBeDisabled()
+  expect(api.put).not.toHaveBeenCalled()
+  fireEvent.change(ids, { target: { value: '' } })
+  await user.click(save)
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
+  const request = vi.mocked(api.put).mock.calls[0][1] as { value: string }
+  expect(JSON.parse(request.value).user_ids).toEqual([])
 })
 
 test('saving keywords sends one atomic configuration and preserves model exclusions', async () => {
