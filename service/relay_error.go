@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -39,6 +40,16 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 		return PolicyDecision{Action: "retry", Reason: "channel_error", Source: "system"}
 	}
 	if types.IsSkipRetryError(err) {
+		policy := RequestPolicy(c)
+		if c != nil &&
+			err.GetErrorCode() == types.ErrorCodeEmptyResponse &&
+			err.StatusCode == http.StatusBadGateway &&
+			retryTimes > 0 &&
+			policy.Attempts == 1 &&
+			policy.SelectedGroup == "kszt-kiro" &&
+			c.GetString("original_model") == "claude-sonnet-4-6" {
+			return PolicyDecision{Action: "retry", Reason: "scoped_empty_response_retry", Source: "scoped_policy"}
+		}
 		return PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}
 	}
 	if retryTimes <= 0 {

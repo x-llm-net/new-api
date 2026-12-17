@@ -152,6 +152,28 @@ func TestDecideRelayRetryReasons(t *testing.T) {
 		}, want: PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}},
 		{name: "success status never retries", err: upstream(http.StatusOK), retries: 1, want: PolicyDecision{Action: "stop", Reason: "system_retry_exclusion", Source: "system"}},
 		{name: "skip retry error", err: types.NewErrorWithStatusCode(errors.New("local"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry()), retries: 1, want: PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}},
+		{name: "scoped empty response retries for first kszt attempt", err: types.NewErrorWithStatusCode(errors.New("empty"), types.ErrorCodeEmptyResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry()), retries: 1, setup: func(c *gin.Context) {
+			c.Set("original_model", "claude-sonnet-4-6")
+			RequestPolicy(c).BeginAttempt(&model.Channel{Id: 7}, "kszt-kiro")
+		}, want: PolicyDecision{Action: "retry", Reason: "scoped_empty_response_retry", Source: "scoped_policy"}},
+		{name: "scoped empty response stops outside kszt group", err: types.NewErrorWithStatusCode(errors.New("empty"), types.ErrorCodeEmptyResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry()), retries: 1, setup: func(c *gin.Context) {
+			c.Set("original_model", "claude-sonnet-4-6")
+			RequestPolicy(c).BeginAttempt(&model.Channel{Id: 7}, "default")
+		}, want: PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}},
+		{name: "scoped empty response stops for other model", err: types.NewErrorWithStatusCode(errors.New("empty"), types.ErrorCodeEmptyResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry()), retries: 1, setup: func(c *gin.Context) {
+			c.Set("original_model", "claude-opus-5-5")
+			RequestPolicy(c).BeginAttempt(&model.Channel{Id: 7}, "kszt-kiro")
+		}, want: PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}},
+		{name: "scoped empty response retries only once", err: types.NewErrorWithStatusCode(errors.New("empty"), types.ErrorCodeEmptyResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry()), retries: 1, setup: func(c *gin.Context) {
+			c.Set("original_model", "claude-sonnet-4-6")
+			policy := RequestPolicy(c)
+			policy.BeginAttempt(&model.Channel{Id: 7}, "kszt-kiro")
+			policy.BeginAttempt(&model.Channel{Id: 8}, "kszt-kiro")
+		}, want: PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}},
+		{name: "scoped empty response obeys retry budget", err: types.NewErrorWithStatusCode(errors.New("empty"), types.ErrorCodeEmptyResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry()), retries: 0, setup: func(c *gin.Context) {
+			c.Set("original_model", "claude-sonnet-4-6")
+			RequestPolicy(c).BeginAttempt(&model.Channel{Id: 7}, "kszt-kiro")
+		}, want: PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}},
 		{name: "channel error retries without budget", err: types.NewError(errors.New("no key"), types.ErrorCodeChannelNoAvailableKey), retries: 0, want: PolicyDecision{Action: "retry", Reason: "channel_error", Source: "system"}},
 		{name: "single attempt pin", err: upstream(http.StatusTooManyRequests), retries: 1, setup: func(c *gin.Context) {
 			GetChannelConstraints(c).AddPin(dto.ChannelPin{ChannelId: 1, Source: dto.PinSourceToken, Rank: dto.PinRankToken, RetryMode: dto.PinRetrySingleAttempt})
