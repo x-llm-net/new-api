@@ -127,3 +127,62 @@ func TestCacheGetRandomSatisfiedChannelUsesTokenAutoGroupsWhenGlobalAutoIsEmpty(
 	assert.Equal(t, "default", selectedGroup)
 	assert.Equal(t, "default", common.GetContextKeyString(ctx, constant.ContextKeyAutoGroup))
 }
+
+func TestRetryExclusionsAcrossAutoGroups(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	const modelName = "auto-group-retry"
+	common.RetryTimes = 2
+	createChannelSelectAutoGroupsChannel(t, db, 1, "vip", modelName)
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 1).Update("group", "vip,default").Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: modelName, ChannelId: 1, Enabled: true, Weight: 100}).Error)
+	createChannelSelectAutoGroupsChannel(t, db, 2, "default", modelName)
+	model.InitChannelCache()
+
+	t.Run("affinity in a later group does not skip earlier groups when crossing is allowed", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+		common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, []string{"default", "vip"})
+		common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, true)
+		common.SetContextKey(c, constant.ContextKeyAutoGroup, "vip")
+		p := &RetryParam{Ctx: c, TokenGroup: "auto", ModelName: modelName}
+		require.Equal(t, "retry", p.PlanRetry(1, PolicyDecision{Action: "retry"}).Action)
+		p.IncreaseRetry()
+		next, group, err := CacheGetRandomSatisfiedChannel(p)
+		require.NoError(t, err)
+		require.NotNil(t, next)
+		assert.Equal(t, "default", group)
+		assert.Equal(t, 2, next.Id)
+	})
+
+	for _, cross := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cross=%t", cross), func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+			common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, []string{"vip", "default"})
+			common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, cross)
+			p := &RetryParam{Ctx: c, TokenGroup: "auto", ModelName: modelName}
+			first, group, err := CacheGetRandomSatisfiedChannel(p)
+			require.NoError(t, err)
+			require.NotNil(t, first)
+			require.Equal(t, "vip", group)
+			require.Equal(t, 1, first.Id)
+			retry := PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "global"}
+			decision := p.PlanRetry(first.Id, retry)
+			assert.Equal(t, "vip", common.GetContextKeyString(c, constant.ContextKeyAutoGroup), "failure log belongs to the original group")
+			if !cross {
+				assert.Equal(t, "stop", decision.Action)
+				assert.Equal(t, "no_untried_channel", decision.Reason)
+				return
+			}
+			require.Equal(t, retry, decision)
+			p.IncreaseRetry()
+			next, group, err := CacheGetRandomSatisfiedChannel(p)
+			require.NoError(t, err)
+			require.NotNil(t, next)
+			assert.Equal(t, "default", group)
+			assert.Equal(t, 0, p.GetRetry())
+			assert.Equal(t, 2, next.Id)
+			assert.Equal(t, "no_untried_channel", p.PlanRetry(next.Id, retry).Reason)
+		})
+	}
+}

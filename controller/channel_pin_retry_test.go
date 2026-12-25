@@ -152,10 +152,53 @@ func TestRequestPolicyRoutingDatabaseMatrix(t *testing.T) {
 				require.NoError(t, db.Create(&channels[i]).Error)
 				require.NoError(t, channels[i].AddAbilities(db))
 			}
+			// Unrelated channels for the retry matrix. Two equal primaries and
+			// two backups exercise both tier progression and eventual wraparound.
+			for i, priority := range []int64{14, 14, 13, 12} {
+				channel := model.Channel{
+					Id: i + 3, Type: 1, Name: fmt.Sprintf("retry-%d", i), Key: "test-only",
+					Status: common.ChannelStatusEnabled, Models: "retry-test", Group: "default", Priority: &priority,
+				}
+				require.NoError(t, db.Create(&channel).Error)
+				require.NoError(t, channel.AddAbilities(db))
+			}
 			affinity := operation_setting.GetChannelAffinitySetting()
 			previousAffinity := *affinity
 			t.Cleanup(func() { *affinity = previousAffinity })
 			for _, cached := range []bool{false, true} {
+				t.Run(fmt.Sprintf("cache=%t/deduplicate", cached), func(t *testing.T) {
+					common.MemoryCacheEnabled = cached
+					model.InitChannelCache()
+					previous := common.RetryTimes
+					common.RetryTimes = 4
+					t.Cleanup(func() { common.RetryTimes = previous })
+					param := &service.RetryParam{Ctx: newPinRetryContext(), TokenGroup: "default", ModelName: "retry-test"}
+					first, _, err := service.CacheGetRandomSatisfiedChannel(param)
+					require.NoError(t, err)
+					require.NotNil(t, first)
+					require.Contains(t, []int{3, 4}, first.Id)
+					decision := service.PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "global"}
+					failed := first.Id
+					otherPrimary := 3
+					if first.Id == 3 {
+						otherPrimary = 4
+					}
+					for _, want := range []int{5, 6, otherPrimary} {
+						require.Equal(t, decision, param.PlanRetry(failed, decision))
+						param.IncreaseRetry()
+						next, _, err := service.CacheGetRandomSatisfiedChannel(param)
+						require.NoError(t, err)
+						require.NotNil(t, next)
+						require.Equal(t, want, next.Id)
+						failed = next.Id
+					}
+					assert.Equal(t, service.PolicyDecision{Action: "stop", Reason: "no_untried_channel", Source: "routing"}, param.PlanRetry(failed, decision))
+					// Another request has its full candidate set again.
+					ch, err := model.GetRandomSatisfiedChannel("default", "retry-test", 1, nil)
+					require.NoError(t, err)
+					require.NotNil(t, ch)
+					assert.Equal(t, 5, ch.Id)
+				})
 				for _, keep := range []bool{false, true} {
 					for _, tc := range []struct {
 						globalMode, ruleMode string

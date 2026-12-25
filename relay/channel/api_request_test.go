@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -124,6 +126,55 @@ func TestProcessHeaderOverride_RuntimeOverrideIsFinalHeaderMap(t *testing.T) {
 	require.Equal(t, "runtime-only", headers["x-runtime"])
 	_, exists := headers["x-legacy"]
 	require.False(t, exists)
+}
+
+func TestProcessHeaderOverride_RetryUsesCurrentChannel(t *testing.T) {
+	const mapping = "X-Request-Model-Mapping"
+	bodyOnly := map[string]any{"temperature": 0.5}
+	second := map[string]any{mapping: "route-b"}
+	for _, tc := range []struct {
+		name          string
+		firstParams   map[string]any
+		secondParams  map[string]any
+		secondHeaders map[string]any
+		want          string
+	}{
+		{"both apply body overrides", bodyOnly, bodyOnly, second, "route-b"},
+		{"only first applies body overrides", bodyOnly, nil, second, "route-b"},
+		{"only second applies body overrides", nil, bodyOnly, second, "route-b"},
+		{"neither applies body overrides", nil, nil, second, "route-b"},
+		{"second has no overrides", bodyOnly, nil, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{OriginModelName: "example"}
+			common.SetContextKey(ctx, constant.ContextKeyChannelType, constant.ChannelTypeGemini)
+			attempt := func(id int, params, headers map[string]any) http.Header {
+				t.Helper()
+				common.SetContextKey(ctx, constant.ContextKeyChannelId, id)
+				common.SetContextKey(ctx, constant.ContextKeyChannelParamOverride, params)
+				common.SetContextKey(ctx, constant.ContextKeyChannelHeaderOverride, headers)
+				info.InitChannelMeta(ctx)
+				if len(info.ParamOverride) > 0 {
+					_, err := relaycommon.ApplyParamOverrideWithRelayInfo([]byte("{}"), info)
+					require.NoError(t, err)
+				}
+				override, err := processHeaderOverride(info, ctx)
+				require.NoError(t, err)
+				req := httptest.NewRequest(http.MethodPost, "/upstream", nil)
+				applyHeaderOverrideToRequest(req, override)
+				return req.Header
+			}
+
+			first := attempt(1, tc.firstParams, map[string]any{mapping: "route-a", "X-First-Only": "a"})
+			require.Equal(t, "route-a", first.Get(mapping))
+			info.RetryIndex++
+			retry := attempt(2, tc.secondParams, tc.secondHeaders)
+			assert.Equal(t, tc.want, retry.Get(mapping))
+			assert.Empty(t, retry.Get("X-First-Only"))
+		})
+	}
 }
 
 func TestProcessHeaderOverride_PassthroughSkipsAcceptEncoding(t *testing.T) {

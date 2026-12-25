@@ -397,14 +397,17 @@ func TestGeminiStreamErrorUsesExistingRetryAndSettlesOnce(t *testing.T) {
 	const upstreamError = `{"error":{"message":"Internal error encountered.","type":"bad_response_body","code":"bad_response_body"}}`
 	const completed = `{"candidates":[{"content":{"role":"model","parts":[{"text":"Recovered answer."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":3,"totalTokenCount":13}}`
 	for _, tc := range []struct {
-		name        string
-		failures    int64
-		wantCalls   int64
-		partial     bool
-		ping        bool
-		silent      bool
-		wantSuccess bool
+		name         string
+		failures     int64
+		wantCalls    int64
+		partial      bool
+		ping         bool
+		silent       bool
+		wantSuccess  bool
+		channelLimit int
 	}{
+		{name: "single_channel_preserves_upstream_error", failures: 1, wantCalls: 1, channelLimit: 1},
+		{name: "both_channels_exhausted", failures: 2, wantCalls: 2, channelLimit: 2},
 		{name: "first_retry_recovers", failures: 1, wantCalls: 2, wantSuccess: true},
 		{name: "third_retry_recovers", failures: 3, wantCalls: 4, wantSuccess: true},
 		{name: "budget_exhausted", failures: 4, wantCalls: 4},
@@ -418,6 +421,8 @@ func TestGeminiStreamErrorUsesExistingRetryAndSettlesOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(*websocket.Conn, *http.Request) {})
 			previousRetries := common.RetryTimes
+			previousErrorLogs := constant.ErrorLogEnabled
+			constant.ErrorLogEnabled = true
 			previousRanges := operation_setting.AutomaticRetryStatusCodeRanges
 			general := operation_setting.GetGeneralSetting()
 			previousPing, previousInterval := general.PingIntervalEnabled, general.PingIntervalSeconds
@@ -426,6 +431,7 @@ func TestGeminiStreamErrorUsesExistingRetryAndSettlesOnce(t *testing.T) {
 			general.PingIntervalEnabled, general.PingIntervalSeconds = tc.ping, 1
 			t.Cleanup(func() {
 				common.RetryTimes = previousRetries
+				constant.ErrorLogEnabled = previousErrorLogs
 				operation_setting.AutomaticRetryStatusCodeRanges = previousRanges
 				general.PingIntervalEnabled, general.PingIntervalSeconds = previousPing, previousInterval
 			})
@@ -442,7 +448,11 @@ func TestGeminiStreamErrorUsesExistingRetryAndSettlesOnce(t *testing.T) {
 						_, _ = fmt.Fprint(w, "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Partial answer.\"}]}}]}\n\n")
 					}
 					if !tc.silent {
-						_, _ = fmt.Fprintf(w, "data: %s\n\n", upstreamError)
+						message := upstreamError
+						if call < tc.failures {
+							message = strings.Replace(upstreamError, "Internal error encountered.", "Earlier channel failed.", 1)
+						}
+						_, _ = fmt.Fprintf(w, "data: %s\n\n", message)
 					}
 					return
 				}
@@ -453,6 +463,11 @@ func TestGeminiStreamErrorUsesExistingRetryAndSettlesOnce(t *testing.T) {
 				"type": constant.ChannelTypeGemini, "base_url": upstream.URL,
 				"model_mapping": `{"ws-billing":"gemini-2.5-flash"}`,
 			}).Error)
+			backups := common.RetryTimes
+			if tc.channelLimit > 0 {
+				backups = tc.channelLimit - 1
+			}
+			fixture.addHTTPRetryChannels(t, backups)
 			request, err := http.NewRequest(http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(`{"model":"ws-billing","input":"hello","stream":true}`))
 			require.NoError(t, err)
 			request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
@@ -470,6 +485,26 @@ func TestGeminiStreamErrorUsesExistingRetryAndSettlesOnce(t *testing.T) {
 			}
 			fixture.closeAndWait(t)
 			assert.Equal(t, tc.wantCalls, calls.Load())
+			assert.NotContains(t, string(body), "Earlier channel failed.")
+			var last model.Log
+			require.NoError(t, model.LOG_DB.Where("token_id = ?", fixture.token.Id).Order("id DESC").First(&last).Error)
+			var other struct {
+				Admin struct {
+					Path   []string              `json:"use_channel"`
+					Policy []service.PolicyEvent `json:"request_policy"`
+				} `json:"admin_info"`
+			}
+			require.NoError(t, common.UnmarshalJsonStr(last.Other, &other))
+			assert.Len(t, other.Admin.Path, int(tc.wantCalls))
+			for i, id := range other.Admin.Path {
+				assert.NotContains(t, other.Admin.Path[:i], id)
+			}
+			if tc.channelLimit > 0 {
+				require.NotEmpty(t, other.Admin.Policy)
+				decision := other.Admin.Policy[len(other.Admin.Policy)-1].Decision
+				assert.Equal(t, "stop", decision.Action)
+				assert.Equal(t, "no_untried_channel", decision.Reason)
+			}
 			if tc.ping {
 				assert.Contains(t, string(body), ": PING")
 			}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -114,15 +115,38 @@ func SyncChannelCache(frequency int) {
 	}
 }
 
+// Keep the original priority ladder even when an entire tier has been tried.
+// Removing tiers before indexing would skip the first backup on a 3-tier route.
+// Prefer the scheduled tier or lower, then the best remaining untried tier.
+type channelPriorities map[int64]bool
+
+func (available channelPriorities) target(retry int) (int64, bool) {
+	priorities := make([]int64, 0, len(available))
+	for priority := range available {
+		priorities = append(priorities, priority)
+	}
+	slices.Sort(priorities)
+	slices.Reverse(priorities)
+	start := min(retry, len(priorities)-1)
+	for i := range priorities {
+		priority := priorities[(start+i)%len(priorities)]
+		if available[priority] {
+			return priority, true
+		}
+	}
+	return 0, false
+}
+
 func GetRandomSatisfiedChannel(
 	group string,
 	model string,
 	retry int,
 	filters []dto.ChannelFilter,
+	tried ...int,
 ) (*Channel, error) {
 	// if memory cache is disabled, get channel directly from database
 	if !common.MemoryCacheEnabled {
-		return GetChannel(group, model, retry, filters)
+		return GetChannel(group, model, retry, filters, tried...)
 	}
 
 	channelSyncLock.RLock()
@@ -142,47 +166,37 @@ func GetRandomSatisfiedChannel(
 	}
 
 	if len(channels) == 1 {
+		if slices.Contains(tried, channels[0]) {
+			return nil, nil
+		}
 		if channel, ok := channelsIDM[channels[0]]; ok {
 			return channel, nil
 		}
 		return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channels[0])
 	}
 
-	uniquePriorities := make(map[int]bool)
-	for _, channelId := range channels {
-		if channel, ok := channelsIDM[channelId]; ok {
-			uniquePriorities[int(channel.GetPriority())] = true
-		} else {
-			return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelId)
+	available := make(channelPriorities)
+	for _, id := range channels {
+		ch, ok := channelsIDM[id]
+		if !ok {
+			return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", id)
 		}
+		priority := ch.GetPriority()
+		available[priority] = available[priority] || !slices.Contains(tried, id)
 	}
-	var sortedUniquePriorities []int
-	for priority := range uniquePriorities {
-		sortedUniquePriorities = append(sortedUniquePriorities, priority)
+	targetPriority, ok := available.target(retry)
+	if !ok {
+		return nil, nil
 	}
-	sort.Sort(sort.Reverse(sort.IntSlice(sortedUniquePriorities)))
 
-	if retry >= len(uniquePriorities) {
-		retry = len(uniquePriorities) - 1
-	}
-	targetPriority := int64(sortedUniquePriorities[retry])
-
-	// get the priority for the given retry number
-	var sumWeight = 0
+	var sumWeight int
 	var targetChannels []*Channel
-	for _, channelId := range channels {
-		if channel, ok := channelsIDM[channelId]; ok {
-			if channel.GetPriority() == targetPriority {
-				sumWeight += channel.GetWeight()
-				targetChannels = append(targetChannels, channel)
-			}
-		} else {
-			return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelId)
+	for _, id := range channels {
+		ch := channelsIDM[id]
+		if ch.GetPriority() == targetPriority && !slices.Contains(tried, id) {
+			sumWeight += ch.GetWeight()
+			targetChannels = append(targetChannels, ch)
 		}
-	}
-
-	if len(targetChannels) == 0 {
-		return nil, errors.New(fmt.Sprintf("no channel found, group: %s, model: %s, priority: %d", group, model, targetPriority))
 	}
 
 	// smoothing factor and adjustment

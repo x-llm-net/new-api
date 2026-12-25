@@ -285,6 +285,19 @@ type responsesWSBillingTest struct {
 	gatewayURL   string
 }
 
+func (fixture *responsesWSBillingTest) addHTTPRetryChannels(t *testing.T, count int) {
+	t.Helper()
+	var primary model.Channel
+	require.NoError(t, model.DB.First(&primary, fixture.channel.Id).Error)
+	for i := range count {
+		backup := primary
+		backup.Id = 0
+		backup.Name = fmt.Sprintf("%s-backup-%d", primary.Name, i)
+		require.NoError(t, backup.Insert())
+		t.Cleanup(func() { require.NoError(t, backup.Delete()) })
+	}
+}
+
 func (fixture *responsesWSBillingTest) closeAndWait(t *testing.T) {
 	t.Helper()
 	_ = fixture.client.Close()
@@ -1021,6 +1034,7 @@ func TestResponsesHTTPHealthCountsFinalResult(t *testing.T) {
 			}))
 			t.Cleanup(upstream.Close)
 			require.NoError(t, model.DB.Model(&model.Channel{}).Where("name = ?", "responses-ws-upstream").Update("base_url", upstream.URL).Error)
+			fixture.addHTTPRetryChannels(t, 1)
 			request, err := http.NewRequest(http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(`{"model":"ws-billing","input":"hello"}`))
 			require.NoError(t, err)
 			request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
